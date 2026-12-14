@@ -12,7 +12,7 @@
  * https://github.com/wayj84/musicinfoplus
  */
 
-const MIP_VERSION = "1.2.0";
+const MIP_VERSION = "1.3.0";
 const CACHE_PREFIX = "musicinfoplus:v1:";
 const CACHE_TTL = 7 * 24 * 60 * 60 * 1000; // 7 days
 const MISS_TTL = 6 * 60 * 60 * 1000; // retry "not found" after 6 hours

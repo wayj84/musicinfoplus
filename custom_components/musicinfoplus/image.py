@@ -1,4 +1,4 @@
-"""Image entities: artist photo, fanart, logo and four extra photos."""
+"""Image entities: artist photo, fanart, logo, four extra photos and the music video thumbnail."""
 
 from __future__ import annotations
 
@@ -31,6 +31,7 @@ IMAGES: dict[str, Callable[[dict[str, Any]], str]] = {
     "artist_fanart": lambda d: d.get("artist_background") or d.get("artist_photo") or "",
     "artist_logo": lambda d: d.get("artist_logo") or "",
     **{f"artist_image_{n + 1}": _extra(n) for n in range(4)},
+    "music_video_thumbnail": lambda d: d.get("music_video_thumbnail") or "",
 }
 
 

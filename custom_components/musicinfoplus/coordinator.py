@@ -19,6 +19,7 @@ from .const import (
     CONF_CLEAR_WHEN_IDLE,
     CONF_LASTFM_KEY,
     CONF_LYRICS,
+    CONF_YOUTUBE_KEY,
     CONF_MEDIA_PLAYER,
     DEBOUNCE_SECONDS,
     DOMAIN,
@@ -57,6 +58,7 @@ class MusicInfoCoordinator(DataUpdateCoordinator[dict[str, Any] | None]):
             cache,
             entry.options.get(CONF_LASTFM_KEY),
             entry.options.get(CONF_AUDIODB_KEY),
+            entry.options.get(CONF_YOUTUBE_KEY),
         )
         self._latest: tuple[str, str] | None = None  # last track the player reported
         self._scheduled: tuple[str, str] | None = None  # track the pending lookup is for

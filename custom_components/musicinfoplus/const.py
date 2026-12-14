@@ -3,13 +3,14 @@
 from __future__ import annotations
 
 DOMAIN = "musicinfoplus"
-VERSION = "1.2.0"
+VERSION = "1.3.0"
 
 CONF_MEDIA_PLAYER = "media_player"
 CONF_LASTFM_KEY = "lastfm_api_key"
 CONF_AUDIODB_KEY = "audiodb_api_key"
 CONF_CLEAR_WHEN_IDLE = "clear_when_idle"
 CONF_LYRICS = "lyrics"
+CONF_YOUTUBE_KEY = "youtube_api_key"
 
 DEFAULT_AUDIODB_KEY = "123"
 

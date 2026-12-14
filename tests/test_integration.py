@@ -48,7 +48,8 @@ def mock_apis(aioclient_mock: AiohttpClientMocker) -> None:
     aioclient_mock.get(re.compile(r"theaudiodb\.com/.*/search\.php\?s=Coldplay$"), json=COLDPLAY)
     aioclient_mock.get(
         re.compile(r"theaudiodb\.com/.*/searchtrack\.php\?s=Coldplay&t=Yellow$"),
-        json={"track": [{"strGenre": "Pop Rock", "strMood": "Uplifting", "strDescriptionEN": "A song.", "strAlbum": "Parachutes"}]},
+        json={"track": [{"strGenre": "Pop Rock", "strMood": "Uplifting", "strDescriptionEN": "A song.", "strAlbum": "Parachutes",
+                         "strMusicVid": "http://www.youtube.com/watch?v=AAAAAAAAAAA"}]},
     )
     aioclient_mock.get(re.compile(r"theaudiodb\.com"), json={"artists": None, "track": None})
     aioclient_mock.get(
@@ -92,6 +93,16 @@ def mock_apis(aioclient_mock: AiohttpClientMocker) -> None:
         },
     )
     aioclient_mock.get(re.compile(r"lrclib\.net/api/search"), json=[])
+    aioclient_mock.get(re.compile(r"googleapis\.com/youtube/v3/videoCategories.*key=BADYT"), status=400, json={})
+    aioclient_mock.get(re.compile(r"googleapis\.com/youtube/v3/videoCategories"), json={"items": []})
+    aioclient_mock.get(
+        re.compile(r"googleapis\.com/youtube/v3/search.*Obscure"),
+        json={"items": [
+            {"id": {"videoId": "ZZZZZZZZZZZ"}, "snippet": {"title": "Something (fan cover)", "channelTitle": "Random"}},
+            {"id": {"videoId": "BBBBBBBBBBB"}, "snippet": {"title": "Obscure Band - Something (Official Music Video)",
+                                                       "channelTitle": "Obscure Band"}},
+        ]},
+    )
     aioclient_mock.get(re.compile(r"lrclib\.net/api/get"), status=404, json={"statusCode": 404})
 
 
@@ -148,7 +159,7 @@ async def test_full_flow(hass: HomeAssistant, aioclient_mock: AiohttpClientMocke
     ent_reg = er.async_get(hass)
     ids = {e.translation_key: e.entity_id for e in er.async_entries_for_config_entry(ent_reg, entry.entry_id)}
     print(ids)
-    assert len(ids) == 15
+    assert len(ids) == 17
 
     # Nothing playing yet
     assert hass.states.get(ids["artist"]).state == "unknown"
@@ -193,6 +204,13 @@ async def test_full_flow(hass: HomeAssistant, aioclient_mock: AiohttpClientMocke
     for n in (2, 3, 4):
         assert hass.states.get(ids[f"artist_image_{n}"]).state == "unavailable"
 
+    # Music video from TheAudioDB
+    mv = hass.states.get(ids["music_video"])
+    assert mv.state == "https://www.youtube.com/watch?v=AAAAAAAAAAA"
+    assert mv.attributes["source"] == "TheAudioDB"
+    assert mv.attributes["embed_url"] == "https://www.youtube.com/embed/AAAAAAAAAAA"
+    assert hass.states.get(ids["music_video_thumbnail"]).attributes["url"] == "https://i.ytimg.com/vi/AAAAAAAAAAA/hqdefault.jpg"
+
     # Card JS is served
     resp = await client.get("/musicinfoplus/musicinfoplus.js")
     assert resp.status == 200
@@ -215,6 +233,11 @@ async def test_full_flow(hass: HomeAssistant, aioclient_mock: AiohttpClientMocke
     assert hass.states.get(ids["genre"]).state == "Shoegaze"
     assert hass.states.get(ids["origin"]).state == "Adelaide"
     assert hass.states.get(ids["artist_logo"]).state == "unavailable"
+    # No video and no YouTube key: falls back to a search link
+    mv = hass.states.get(ids["music_video"])
+    assert mv.state.startswith("https://www.youtube.com/results?search_query=Obscure%20Band%20Something")
+    assert mv.attributes["found"] is False
+    assert hass.states.get(ids["music_video_thumbnail"]).state == "unavailable"
 
     # Refresh action
     await hass.services.async_call(DOMAIN, "refresh", {"clear_cache": True}, blocking=True)
@@ -311,3 +334,22 @@ async def test_track_change_with_brief_pause(hass: HomeAssistant, aioclient_mock
     async_fire_time_changed(hass, dt_util.utcnow() + timedelta(seconds=5))
     await hass.async_block_till_done(wait_background_tasks=True)
     assert hass.states.get(artist_id).state == "Obscure Band"
+
+
+async def test_youtube_search(hass: HomeAssistant, aioclient_mock: AiohttpClientMocker):
+    entry = await _setup(hass, aioclient_mock, youtube_api_key="GOODYT")
+    mv_id = next(
+        e.entity_id for e in er.async_entries_for_config_entry(er.async_get(hass), entry.entry_id)
+        if e.translation_key == "music_video"
+    )
+    await _play(hass, "Obscure Band", "Something")
+    mv = hass.states.get(mv_id)
+    # picks the official video by the artist, not the first result
+    assert mv.state == "https://www.youtube.com/watch?v=BBBBBBBBBBB"
+    assert mv.attributes["source"] == "YouTube"
+    assert mv.attributes["channel"] == "Obscure Band"
+
+    # A bad key is rejected in the options
+    result = await hass.config_entries.options.async_init(entry.entry_id)
+    result = await hass.config_entries.options.async_configure(result["flow_id"], {"youtube_api_key": "BADYT"})
+    assert result["errors"] == {"youtube_api_key": "invalid_youtube_key"}

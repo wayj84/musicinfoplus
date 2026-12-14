@@ -132,6 +132,23 @@ SENSORS: tuple[MusicInfoSensorDescription, ...] = (
         },
     ),
     MusicInfoSensorDescription(
+        key="music_video",
+        icon="mdi:youtube",
+        # The video if one was found, otherwise a YouTube search for it
+        value_fn=lambda d: d.get("music_video_url") or d.get("music_video_search_url") or None,
+        attrs_fn=lambda d: {
+            "found": bool(d.get("music_video_id")),
+            "video_id": d.get("music_video_id") or None,
+            "url": d.get("music_video_url") or None,
+            "embed_url": d.get("music_video_embed_url") or None,
+            "thumbnail": d.get("music_video_thumbnail") or None,
+            "title": d.get("music_video_title") or None,
+            "channel": d.get("music_video_channel") or None,
+            "source": d.get("music_video_source") or None,
+            "search_url": d.get("music_video_search_url") or None,
+        },
+    ),
+    MusicInfoSensorDescription(
         key="origin",
         icon="mdi:map-marker",
         value_fn=lambda d: d.get("country") or None,

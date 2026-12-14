@@ -106,6 +106,15 @@ def strip_html(s: Any) -> str:
     return s.replace("&quot;", '"').replace("&amp;", "&").replace("&#39;", "'").strip()
 
 
+YT_ID = re.compile(r"(?:youtube\.com/(?:watch\?(?:.*&)?v=|embed/|shorts/|v/)|youtu\.be/)([A-Za-z0-9_-]{11})")
+
+
+def youtube_id(url: Any) -> str:
+    """Video ID from any YouTube link, or ''."""
+    m = YT_ID.search(str(url or ""))
+    return m.group(1) if m else ""
+
+
 def safe_url(u: Any) -> str:
     u = str(u or "").strip()
     return u if re.match(r"^https?://", u, re.I) else ""
@@ -197,6 +206,25 @@ def parse_lrc(lrc: str) -> list[dict[str, Any]]:
     return out
 
 
+def _video_fields(artist: str, title: str, video: dict | None) -> dict[str, Any]:
+    vid = (video or {}).get("video_id") or ""
+    search = (
+        "https://www.youtube.com/results?search_query=" + quote(f"{artist} {title} official music video")
+        if artist and title
+        else ""
+    )
+    return {
+        "music_video_id": vid,
+        "music_video_url": f"https://www.youtube.com/watch?v={vid}" if vid else "",
+        "music_video_embed_url": f"https://www.youtube.com/embed/{vid}" if vid else "",
+        "music_video_thumbnail": f"https://i.ytimg.com/vi/{vid}/hqdefault.jpg" if vid else "",
+        "music_video_title": (video or {}).get("title") or "",
+        "music_video_channel": (video or {}).get("channel") or "",
+        "music_video_source": (video or {}).get("source") or "",
+        "music_video_search_url": search,
+    }
+
+
 def _best_lyrics(results: list[dict], artist: str, duration: int | None) -> dict | None:
     """Pick the search result that best matches the artist and length."""
     def score(r: dict) -> tuple:
@@ -231,11 +259,13 @@ class MusicLookup:
         cache: SharedCache,
         lastfm_key: str | None,
         audiodb_key: str | None,
+        youtube_key: str | None = None,
     ) -> None:
         self._session = session
         self._cache = cache
         self._lfm_key = (lastfm_key or "").strip()
         self._adb_key = (audiodb_key or "").strip() or DEFAULT_AUDIODB_KEY
+        self._yt_key = (youtube_key or "").strip()
 
     async def _json(self, url: str) -> Any:
         async with self._session.get(
@@ -297,6 +327,7 @@ class MusicLookup:
                 "description": t.get("strDescriptionEN") or "",
                 "album": t.get("strAlbum") or "",
                 "thumb": safe_url(t.get("strTrackThumb")),
+                "video_id": youtube_id(t.get("strMusicVid")),
             }
 
         return await self._cache.cached(f"adb:track:{norm(artist)}:{norm(title)}", fetch)
@@ -444,6 +475,53 @@ class MusicLookup:
 
         return await self._cache.cached(f"wiki:{mb['mbid']}", fetch)
 
+    # ---------------- YouTube ----------------
+
+    async def youtube_video(self, artist: str, title: str) -> dict | None:
+        if not self._yt_key:
+            return None
+
+        async def fetch() -> dict | None:
+            q = quote(f"{artist} {title} official music video")
+            d = await self._json(
+                "https://www.googleapis.com/youtube/v3/search?part=snippet&type=video&maxResults=5"
+                f"&videoCategoryId=10&q={q}&key={quote(self._yt_key)}"
+            )
+            items = (d or {}).get("items") or []
+            if not items:
+                return None
+
+            def score(item: dict) -> tuple:
+                sn = item.get("snippet") or {}
+                t, ch = norm(sn.get("title")), norm(sn.get("channelTitle"))
+                official = "officialmusicvideo" in t or "officialvideo" in t
+                by_artist = norm(artist) in ch or ch.endswith("vevo")
+                has_title = norm(title) in t
+                return (not has_title, not (official or by_artist), not by_artist)
+
+            best = min(items, key=score)
+            sn = best.get("snippet") or {}
+            return {
+                "video_id": (best.get("id") or {}).get("videoId") or "",
+                "title": strip_html(sn.get("title")),
+                "channel": sn.get("channelTitle") or "",
+            }
+
+        return await self._cache.cached(f"yt:{norm(artist)}:{norm(title)}", fetch)
+
+    async def check_youtube_key(self) -> bool:
+        """True if the key works (or no key given). Uses a 1-unit call, not a search."""
+        if not self._yt_key:
+            return True
+        async with self._session.get(
+            f"https://www.googleapis.com/youtube/v3/videoCategories?part=id&regionCode=US&key={quote(self._yt_key)}",
+            timeout=TIMEOUT,
+        ) as resp:
+            if resp.status in (400, 403):
+                return False
+            resp.raise_for_status()
+            return True
+
     # ---------------- Lyrics (LRCLIB) ----------------
 
     async def lyrics(self, artist: str, title: str, album: str | None, duration: float | None) -> dict | None:
@@ -535,6 +613,17 @@ class MusicLookup:
                     self.audiodb_track(artist_name, title), self.lastfm_track(artist_name, title)
                 )
 
+        video: dict | None = None
+        if title and artist_name:
+            if (adb_t or {}).get("video_id"):
+                video = {"video_id": adb_t["video_id"], "title": "", "channel": "", "source": "TheAudioDB"}
+            else:
+                video = await self.youtube_video((adb or {}).get("name") or artist_name, title)
+                if video and video.get("video_id"):
+                    video = {**video, "source": "YouTube"}
+                else:
+                    video = None
+
         mb = wiki = None
         need_bio = not (adb or {}).get("bio") and not (lfm_a or {}).get("bio")
         need_photo = not (adb or {}).get("thumb") and not (adb or {}).get("fanart")
@@ -543,7 +632,9 @@ class MusicLookup:
             if on_partial:
                 if lyrics_task and lyrics_task.done():
                     lyrics = lyrics_task.result()
-                on_partial(self._assemble(artist_raw, artist_name, title, adb, lfm_a, adb_t, lfm_t, None, None, lyrics))
+                on_partial(
+                    self._assemble(artist_raw, artist_name, title, adb, lfm_a, adb_t, lfm_t, None, None, lyrics, video)
+                )
             mb = await self.musicbrainz_artist(
                 (adb or {}).get("name") or (lfm_a or {}).get("name") or artist_name, (adb or {}).get("mbid")
             )
@@ -552,7 +643,7 @@ class MusicLookup:
 
         if lyrics_task:
             lyrics = await lyrics_task
-        return self._assemble(artist_raw, artist_name, title, adb, lfm_a, adb_t, lfm_t, mb, wiki, lyrics)
+        return self._assemble(artist_raw, artist_name, title, adb, lfm_a, adb_t, lfm_t, mb, wiki, lyrics, video)
 
     @staticmethod
     def _assemble(
@@ -566,6 +657,7 @@ class MusicLookup:
         mb: dict | None,
         wiki: dict | None,
         lyrics: dict | None = None,
+        video: dict | None = None,
     ) -> dict[str, Any]:
         adb, lfm_a, adb_t, lfm_t, mb, wiki = (x or {} for x in (adb, lfm_a, adb_t, lfm_t, mb, wiki))
         name = adb.get("name") or lfm_a.get("name") or artist_name
@@ -621,4 +713,5 @@ class MusicLookup:
             "lyrics_lines": (lyrics or {}).get("lines", []),
             "lyrics_instrumental": bool((lyrics or {}).get("instrumental")),
             "lyrics_found": lyrics is not None,
+            **_video_fields(name, title, video),
         }

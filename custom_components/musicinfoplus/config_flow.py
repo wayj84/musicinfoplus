@@ -22,6 +22,7 @@ from .const import (
     CONF_CLEAR_WHEN_IDLE,
     CONF_LASTFM_KEY,
     CONF_LYRICS,
+    CONF_YOUTUBE_KEY,
     CONF_MEDIA_PLAYER,
     DEFAULT_AUDIODB_KEY,
     DOMAIN,
@@ -32,6 +33,7 @@ OPTIONS_SCHEMA = vol.Schema(
     {
         vol.Optional(CONF_LASTFM_KEY, default=""): TextSelector(),
         vol.Optional(CONF_AUDIODB_KEY, default=DEFAULT_AUDIODB_KEY): TextSelector(),
+        vol.Optional(CONF_YOUTUBE_KEY, default=""): TextSelector(),
         vol.Optional(CONF_LYRICS, default=True): BooleanSelector(),
         vol.Optional(CONF_CLEAR_WHEN_IDLE, default=False): BooleanSelector(),
     }
@@ -40,10 +42,18 @@ OPTIONS_SCHEMA = vol.Schema(
 
 async def _validate(hass, options: dict[str, Any]) -> dict[str, str]:
     """Check the Last.fm key if one was given."""
-    lookup = MusicLookup(async_get_clientsession(hass), SharedCache(hass), options.get(CONF_LASTFM_KEY), None)
+    lookup = MusicLookup(
+        async_get_clientsession(hass),
+        SharedCache(hass),
+        options.get(CONF_LASTFM_KEY),
+        None,
+        options.get(CONF_YOUTUBE_KEY),
+    )
     try:
         if not await lookup.check_lastfm_key():
             return {CONF_LASTFM_KEY: "invalid_lastfm_key"}
+        if not await lookup.check_youtube_key():
+            return {CONF_YOUTUBE_KEY: "invalid_youtube_key"}
     except (aiohttp.ClientError, TimeoutError, ValueError):
         return {"base": "cannot_connect"}
     return {}
@@ -52,6 +62,7 @@ async def _validate(hass, options: dict[str, Any]) -> dict[str, str]:
 def _clean(options: dict[str, Any]) -> dict[str, Any]:
     out = dict(options)
     out[CONF_LASTFM_KEY] = (out.get(CONF_LASTFM_KEY) or "").strip()
+    out[CONF_YOUTUBE_KEY] = (out.get(CONF_YOUTUBE_KEY) or "").strip()
     out[CONF_AUDIODB_KEY] = (out.get(CONF_AUDIODB_KEY) or "").strip() or DEFAULT_AUDIODB_KEY
     out.pop("slideshow_interval", None)  # option removed in 1.2.0
     return out
