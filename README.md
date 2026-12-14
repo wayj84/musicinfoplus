@@ -1,0 +1,149 @@
+# MusicInfoPlus
+
+A lightweight Home Assistant integration that watches a `media_player`, takes the artist and track it's playing, and looks up more about them: genres, mood, artist bio, photos, logo, where they're from, similar artists and more.
+
+Everything it finds is available as **ordinary sensors and image entities**, so any card, template or automation can use it. It also includes its own dashboard card that shows it all together.
+
+## What you get
+
+For each media player you add, one device with these entities (names below assume a player called *Spotify*):
+
+### Sensors (text)
+
+| Entity | State | Useful attributes |
+|---|---|---|
+| `sensor.musicinfoplus_spotify_artist` | Artist name | **Everything** below in one place, so a single entity can drive a whole card |
+| `sensor.musicinfoplus_spotify_genre` | Main genre, e.g. `Pop Rock` | `genres`, `track_genres`, `all_genres`, `mood` |
+| `sensor.musicinfoplus_spotify_artist_bio` | First 255 characters of the bio | `text` (full bio), `summary` (about 600 characters), `source`, `url` |
+| `sensor.musicinfoplus_spotify_track_info` | Track title | `album`, `genres`, `mood`, `theme`, `description`, `listeners`, `playcount` |
+| `sensor.musicinfoplus_spotify_similar_artists` | `Keane, Snow Patrol, …` | `artists` (name and link), `names` |
+| `sensor.musicinfoplus_spotify_artist_origin` | Where they're from | `formed`, `ended`, `label`, `website`, `wikipedia_url`, `lastfm_url`, `listeners` |
+
+### Images
+
+| Entity | Picture |
+|---|---|
+| `image.musicinfoplus_spotify_artist_photo` | Artist portrait |
+| `image.musicinfoplus_spotify_artist_fanart` | Wide background artwork |
+| `image.musicinfoplus_spotify_artist_logo` | Band logo (transparent PNG) |
+| `image.musicinfoplus_spotify_artist_slideshow` | Cycles through every photo found, every 15 seconds by default |
+
+Each image entity also has a `url` attribute with the original web address, for cards that want a plain link instead of an entity.
+
+The info stays on the last artist while the player is paused or idle, unless you turn on **Clear info when nothing is playing**.
+
+## Using it in other cards
+
+Picture card showing the artist photo:
+
+```yaml
+type: picture-entity
+entity: image.musicinfoplus_spotify_artist_slideshow
+show_state: false
+show_name: false
+```
+
+Markdown card with the bio and genres:
+
+```yaml
+type: markdown
+content: >
+  ## {{ states('sensor.musicinfoplus_spotify_artist') }}
+  *{{ state_attr('sensor.musicinfoplus_spotify_genre', 'all_genres') | join(' · ') }}*
+
+  {{ state_attr('sensor.musicinfoplus_spotify_artist_bio', 'summary') }}
+```
+
+Background image for any card that takes a URL (e.g. via card-mod or a picture-elements card):
+
+```jinja
+{{ state_attr('image.musicinfoplus_spotify_artist_fanart', 'url') }}
+```
+
+Template sensor for the main genre only when it's rock:
+
+```jinja
+{{ 'rock' in states('sensor.musicinfoplus_spotify_genre') | lower }}
+```
+
+## The MusicInfoPlus card
+
+The integration loads its own card automatically, so you don't need to install anything else:
+
+```yaml
+type: custom:musicinfoplus-card
+entity: media_player.spotify
+```
+
+When the integration is set up for that player, the card reads from its sensors. If you use the card without the integration, it looks things up in the browser instead.
+
+Card options (all optional except `entity`):
+
+```yaml
+show_photo: true
+show_genres: true
+show_bio: true
+show_gallery: true
+show_similar: true
+show_details: true
+show_track_info: true
+bio_lines: 5            # lines shown before "Read more"
+hide_when_idle: false
+info_entity: sensor.musicinfoplus_spotify_artist   # only needed if auto-detection picks the wrong one
+use_integration: true   # false = always look up in the browser
+```
+
+## Install
+
+### HACS
+
+1. HACS → ⋮ → **Custom repositories**
+2. Add `https://github.com/wayj84/musicinfoplus`, type **Integration**
+3. Install **MusicInfoPlus** and restart Home Assistant
+4. Settings → Devices & services → **Add integration** → **MusicInfoPlus**, then pick your media player
+
+Add it again for each media player you want info for.
+
+### Manual
+
+Copy `custom_components/musicinfoplus` into your `config/custom_components` folder, restart, then add the integration as above.
+
+## Options
+
+| Option | What it does |
+|---|---|
+| Last.fm API key | Optional. Adds similar artists, track tags, listener counts and better coverage of lesser-known artists. Get one free at <https://www.last.fm/api/account/create>. You only need the **API key**, not the shared secret. |
+| TheAudioDB API key | Leave as `123` for the free shared key, or use your own Patreon key for higher limits. |
+| Slideshow interval | Seconds between photos on the slideshow image. |
+| Clear info when nothing is playing | Empties the sensors when the player stops, instead of keeping the last artist. |
+
+Change these later from the integration's **Configure** button.
+
+## Where the data comes from
+
+| Source | Key needed? | Used for |
+|---|---|---|
+| [TheAudioDB](https://www.theaudiodb.com) | No (free shared key `123`) | Photos, fanart, logo, bio, genre, style and mood |
+| [MusicBrainz](https://musicbrainz.org) | No | Genres, country, year formed; finds the Wikipedia page |
+| [Wikipedia](https://wikipedia.org) | No | Bio and photo when TheAudioDB has none |
+| [Last.fm](https://www.last.fm/api) | Optional, free | Track tags, similar artists, listener counts, bio fallback |
+
+MusicBrainz and Wikipedia are only asked when TheAudioDB and Last.fm leave gaps. Results are cached for 7 days and kept across restarts, so each artist is looked up about once a week no matter how many devices show it. Lookups wait 1 second after a track change, so skipping through a playlist doesn't use up the free limits.
+
+The big attributes (full bio, photo lists, similar artists) are left out of the recorder so your database doesn't grow.
+
+## How it matches names
+
+Streaming services often add things the music databases don't know about, so names are tidied before lookup:
+
+- `Song (feat. Someone)`, `Song - 2011 Remaster`, `Song (Live)` → `Song`
+- `Artist A feat. Artist B`, `Artist A, Artist B`, `Artist A x Artist B` → tries the full name, then `Artist A`
+- `Simon & Garfunkel` is tried whole first, so duos still match
+
+## Actions
+
+`musicinfoplus.refresh` looks up the current tracks again. Set `clear_cache: true` to forget everything and fetch fresh info.
+
+## License
+
+MIT

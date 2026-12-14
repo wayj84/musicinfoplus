@@ -1,0 +1,226 @@
+"""End-to-end tests with the real Home Assistant test harness and mocked music APIs."""
+
+from datetime import timedelta
+import re
+from unittest.mock import patch
+
+import httpx
+
+from homeassistant import config_entries
+from homeassistant.core import HomeAssistant
+from homeassistant.data_entry_flow import FlowResultType
+from homeassistant.helpers import entity_registry as er
+from homeassistant.setup import async_setup_component
+from homeassistant.util import dt as dt_util
+from pytest_homeassistant_custom_component.common import async_fire_time_changed
+from pytest_homeassistant_custom_component.test_util.aiohttp import AiohttpClientMocker
+
+from custom_components.musicinfoplus.const import DOMAIN
+from custom_components.musicinfoplus.lookup import artist_candidates, clean_title
+
+PLAYER = "media_player.spotify"
+
+COLDPLAY = {
+    "artists": [
+        {
+            "strArtist": "Coldplay",
+            "strGenre": "Alternative Rock",
+            "strStyle": "Rock/Pop",
+            "strMood": "Happy",
+            "strBiographyEN": "Coldplay are a British rock band formed in London in 1997. " * 10,
+            "intFormedYear": "1996",
+            "strCountry": "London, England",
+            "strLabel": "Parlophone",
+            "strWebsite": "www.coldplay.com",
+            "strArtistThumb": "https://r2.theaudiodb.com/thumb.jpg",
+            "strArtistFanart": "https://r2.theaudiodb.com/f1.jpg",
+            "strArtistFanart2": "https://r2.theaudiodb.com/f2.jpg",
+            "strArtistLogo": "https://r2.theaudiodb.com/logo.png",
+            "strArtistCutout": "javascript:alert(1)",
+            "strMusicBrainzID": "cc197bad",
+        }
+    ]
+}
+
+
+def mock_apis(aioclient_mock: AiohttpClientMocker) -> None:
+    aioclient_mock.get(re.compile(r"theaudiodb\.com/.*/search\.php\?s=Coldplay$"), json=COLDPLAY)
+    aioclient_mock.get(
+        re.compile(r"theaudiodb\.com/.*/searchtrack\.php\?s=Coldplay&t=Yellow$"),
+        json={"track": [{"strGenre": "Pop Rock", "strMood": "Uplifting", "strDescriptionEN": "A song.", "strAlbum": "Parachutes"}]},
+    )
+    aioclient_mock.get(re.compile(r"theaudiodb\.com"), json={"artists": None, "track": None})
+    aioclient_mock.get(
+        re.compile(r"musicbrainz\.org/ws/2/artist\?"),
+        json={"artists": [{"id": "mb-obscure", "name": "Obscure Band", "score": 100}]},
+    )
+    aioclient_mock.get(
+        re.compile(r"musicbrainz\.org/ws/2/artist/mb-obscure"),
+        json={
+            "genres": [{"name": "shoegaze", "count": 3}],
+            "area": {"name": "Adelaide"},
+            "life-span": {"begin": "2015-02"},
+            "relations": [{"type": "wikidata", "url": {"resource": "https://www.wikidata.org/wiki/Q123"}}],
+        },
+    )
+    aioclient_mock.get(
+        re.compile(r"wikidata\.org"), json={"entities": {"Q123": {"sitelinks": {"enwiki": {"title": "Obscure Band"}}}}}
+    )
+    aioclient_mock.get(
+        re.compile(r"wikipedia\.org/api/rest_v1/page/summary/Obscure_Band"),
+        json={
+            "type": "standard",
+            "extract": "Obscure Band is an Australian shoegaze band.",
+            "originalimage": {"source": "https://upload.wikimedia.org/x.jpg"},
+            "content_urls": {"desktop": {"page": "https://en.wikipedia.org/wiki/Obscure_Band"}},
+        },
+    )
+    aioclient_mock.get(
+        re.compile(r"audioscrobbler\.com.*api_key=BAD"), json={"error": 10, "message": "Invalid API key"}
+    )
+
+
+def test_name_cleanup():
+    assert clean_title("Yellow - 2011 Remaster") == "Yellow"
+    assert clean_title("Song (feat. Someone)") == "Song"
+    assert clean_title("Song (Live at Wembley)") == "Song"
+    assert artist_candidates("Coldplay feat. Rihanna") == ["Coldplay feat. Rihanna", "Coldplay"]
+    assert artist_candidates("Simon & Garfunkel") == ["Simon & Garfunkel", "Simon"]
+
+
+async def _setup(hass: HomeAssistant, aioclient_mock, **options):
+    mock_apis(aioclient_mock)
+    assert await async_setup_component(hass, "http", {})
+    hass.states.async_set(PLAYER, "idle", {"friendly_name": "Spotify"})
+    result = await hass.config_entries.flow.async_init(DOMAIN, context={"source": config_entries.SOURCE_USER})
+    assert result["type"] is FlowResultType.FORM
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"], {"media_player": PLAYER, "lastfm_api_key": "", **options}
+    )
+    assert result["type"] is FlowResultType.CREATE_ENTRY, result
+    await hass.async_block_till_done()
+    return result["result"]
+
+
+async def _play(hass, artist, title):
+    hass.states.async_set(
+        PLAYER, "playing", {"friendly_name": "Spotify", "media_artist": artist, "media_title": title}
+    )
+    await hass.async_block_till_done()
+    async_fire_time_changed(hass, dt_util.utcnow() + timedelta(seconds=2))
+    await hass.async_block_till_done(wait_background_tasks=True)
+
+
+async def test_full_flow(hass: HomeAssistant, aioclient_mock: AiohttpClientMocker, hass_client):
+    entry = await _setup(hass, aioclient_mock)
+    assert entry.title == "MusicInfoPlus Spotify"
+
+    ent_reg = er.async_get(hass)
+    ids = {e.translation_key: e.entity_id for e in er.async_entries_for_config_entry(ent_reg, entry.entry_id)}
+    print(ids)
+    assert len(ids) == 10
+
+    # Nothing playing yet
+    assert hass.states.get(ids["artist"]).state == "unknown"
+
+    await _play(hass, "Coldplay feat. Someone", "Yellow - 2011 Remaster")
+
+    artist = hass.states.get(ids["artist"])
+    assert artist.state == "Coldplay"
+    assert artist.attributes["track_genres"] == ["Pop Rock"]
+    assert "Alternative Rock" in artist.attributes["genres"]
+    assert artist.attributes["website"] == "https://www.coldplay.com"
+    assert all(p.startswith("https://") for p in artist.attributes["artist_photos"])
+    assert artist.attributes["source_entity"] == PLAYER
+
+    assert hass.states.get(ids["genre"]).state == "Pop Rock"
+    bio = hass.states.get(ids["bio"])
+    assert len(bio.state) <= 255 and bio.state.endswith(".")
+    assert len(bio.attributes["text"]) > 255
+    assert hass.states.get(ids["track_info"]).attributes["album"] == "Parachutes"
+    assert hass.states.get(ids["origin"]).state == "London, England"
+    assert hass.states.get(ids["origin"]).attributes["formed"] == "1996"
+
+    photo = hass.states.get(ids["artist_photo"])
+    assert photo.attributes["url"] == "https://r2.theaudiodb.com/thumb.jpg"
+    assert photo.attributes["entity_picture"].startswith("/api/image_proxy/")
+    assert hass.states.get(ids["artist_fanart"]).attributes["url"].endswith("f1.jpg")
+    assert hass.states.get(ids["artist_logo"]).attributes["url"].endswith("logo.png")
+
+    # The image proxy serves the remote picture
+    fetched = []
+
+    async def fake_fetch(self, url):
+        fetched.append(url)
+        return httpx.Response(200, content=b"\xff\xd8\xffJPEGDATA", headers={"content-type": "image/jpeg"})
+
+    client = await hass_client()
+    with patch("custom_components.musicinfoplus.image.MusicInfoImage._fetch_url", fake_fetch):
+        resp = await client.get(photo.attributes["entity_picture"])
+    assert fetched == ["https://r2.theaudiodb.com/thumb.jpg"]
+    assert resp.status == 200
+    assert await resp.read() == b"\xff\xd8\xffJPEGDATA"
+
+    # Slideshow moves on
+    slide = hass.states.get(ids["artist_slideshow"])
+    first_url = slide.attributes["url"]
+    assert slide.attributes["count"] == 3
+    async_fire_time_changed(hass, dt_util.utcnow() + timedelta(seconds=20))
+    await hass.async_block_till_done()
+    assert hass.states.get(ids["artist_slideshow"]).attributes["url"] != first_url
+
+    # Card JS is served
+    resp = await client.get("/musicinfoplus/musicinfoplus.js")
+    assert resp.status == 200
+    assert "musicinfoplus-card" in await resp.text()
+
+    # Same track again after pausing: cached, no new requests
+    calls = aioclient_mock.call_count
+    hass.states.async_set(PLAYER, "paused", {"media_artist": "Coldplay feat. Someone", "media_title": "Yellow - 2011 Remaster"})
+    await hass.async_block_till_done()
+    assert hass.states.get(ids["artist"]).state == "Coldplay"  # kept while paused
+    await _play(hass, "Coldplay feat. Someone", "Yellow - 2011 Remaster")
+    assert aioclient_mock.call_count == calls
+
+    # Fallback path: MusicBrainz + Wikipedia
+    await _play(hass, "Obscure Band", "Something")
+    a = hass.states.get(ids["artist"])
+    assert a.state == "Obscure Band"
+    assert a.attributes["bio_source"] == "Wikipedia"
+    assert a.attributes["artist_photo"] == "https://upload.wikimedia.org/x.jpg"
+    assert hass.states.get(ids["genre"]).state == "Shoegaze"
+    assert hass.states.get(ids["origin"]).state == "Adelaide"
+    assert hass.states.get(ids["artist_logo"]).state == "unavailable"
+
+    # Refresh action
+    await hass.services.async_call(DOMAIN, "refresh", {"clear_cache": True}, blocking=True)
+
+    # Unload cleanly
+    assert await hass.config_entries.async_unload(entry.entry_id)
+
+
+async def test_clear_when_idle(hass: HomeAssistant, aioclient_mock: AiohttpClientMocker):
+    entry = await _setup(hass, aioclient_mock, clear_when_idle=True)
+    ent_reg = er.async_get(hass)
+    artist_id = next(
+        e.entity_id for e in er.async_entries_for_config_entry(ent_reg, entry.entry_id) if e.translation_key == "artist"
+    )
+    await _play(hass, "Coldplay", "Yellow")
+    assert hass.states.get(artist_id).state == "Coldplay"
+    hass.states.async_set(PLAYER, "idle", {})
+    await hass.async_block_till_done()
+    assert hass.states.get(artist_id).state == "unknown"
+
+
+async def test_bad_lastfm_key_and_duplicate(hass: HomeAssistant, aioclient_mock: AiohttpClientMocker):
+    entry = await _setup(hass, aioclient_mock)
+    # duplicate player is refused
+    result = await hass.config_entries.flow.async_init(DOMAIN, context={"source": config_entries.SOURCE_USER})
+    result = await hass.config_entries.flow.async_configure(result["flow_id"], {"media_player": PLAYER})
+    assert result["type"] is FlowResultType.ABORT
+
+    # options flow rejects a bad key
+    result = await hass.config_entries.options.async_init(entry.entry_id)
+    result = await hass.config_entries.options.async_configure(result["flow_id"], {"lastfm_api_key": "BAD"})
+    assert result["type"] is FlowResultType.FORM
+    assert result["errors"] == {"lastfm_api_key": "invalid_lastfm_key"}

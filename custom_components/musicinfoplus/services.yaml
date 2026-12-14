@@ -1,0 +1,6 @@
+refresh:
+  fields:
+    clear_cache:
+      default: false
+      selector:
+        boolean:
