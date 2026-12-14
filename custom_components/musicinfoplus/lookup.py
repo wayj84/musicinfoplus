@@ -25,7 +25,7 @@ USER_AGENT = f"MusicInfoPlus/{VERSION} ( https://github.com/wayj84/musicinfoplus
 CACHE_TTL = 7 * 24 * 3600  # 7 days
 MISS_TTL = 6 * 3600  # retry "not found" after 6 hours
 CACHE_MAX = 3000
-TIMEOUT = aiohttp.ClientTimeout(total=10)
+TIMEOUT = aiohttp.ClientTimeout(total=6)
 
 JUNK_TAGS = re.compile(
     r"^(seen live|favou?rites?|my favou?rites?|love|loved|awesome|beautiful|cool|good|great|"
@@ -183,6 +183,10 @@ class SharedCache:
 # --------------------------------------------------------------------------
 # Lookup
 # --------------------------------------------------------------------------
+
+
+async def _none() -> None:
+    return None
 
 _MB_LOCK = asyncio.Lock()
 _MB_LAST = [0.0]
@@ -412,43 +416,79 @@ class MusicLookup:
 
     # ---------------- Everything together ----------------
 
-    async def lookup(self, artist_raw: str, title_raw: str) -> dict[str, Any]:
+    async def lookup(
+        self,
+        artist_raw: str,
+        title_raw: str,
+        on_partial: Callable[[dict[str, Any]], None] | None = None,
+    ) -> dict[str, Any]:
+        """Look everything up. If the slow sources are needed, on_partial gets the
+        fast results first so they can be shown straight away."""
         title = clean_title(title_raw)
         candidates = artist_candidates(artist_raw)
-
-        # Prefer the first name TheAudioDB knows (it has the photos); otherwise the
-        # first one Last.fm knows, then give TheAudioDB Last.fm's corrected spelling.
         artist_name = candidates[0] if candidates else ""
-        adb = lfm_a = None
-        lfm_first: tuple[str, dict] | None = None
-        for cand in candidates:
-            a, l = await asyncio.gather(self.audiodb_artist(cand), self.lastfm_artist(cand))
-            if l and not lfm_first:
-                lfm_first = (cand, l)
-            if a:
-                artist_name, adb, lfm_a = cand, a, l
-                break
-        if not adb and lfm_first:
-            artist_name = lfm_first[1].get("name") or lfm_first[0]
-            lfm_a = lfm_first[1]
-            if norm(artist_name) != norm(lfm_first[0]):
-                adb = await self.audiodb_artist(artist_name)
 
-        adb_t = lfm_t = None
-        if title and artist_name:
-            adb_t, lfm_t = await asyncio.gather(
-                self.audiodb_track(artist_name, title), self.lastfm_track(artist_name, title)
-            )
+        # Ask for the first artist name and its track all at once; most of the
+        # time that first name is the right one.
+        first = await asyncio.gather(
+            self.audiodb_artist(artist_name),
+            self.lastfm_artist(artist_name),
+            self.audiodb_track(artist_name, title) if title else _none(),
+            self.lastfm_track(artist_name, title) if title else _none(),
+        ) if artist_name else (None, None, None, None)
+        adb, lfm_a, adb_t, lfm_t = first
+
+        if not adb:
+            # Prefer the first name TheAudioDB knows (it has the photos); otherwise the
+            # first one Last.fm knows, then give TheAudioDB Last.fm's corrected spelling.
+            lfm_first: tuple[str, dict] | None = (artist_name, lfm_a) if lfm_a else None
+            found = None
+            for cand in candidates[1:]:
+                a, l = await asyncio.gather(self.audiodb_artist(cand), self.lastfm_artist(cand))
+                if l and not lfm_first:
+                    lfm_first = (cand, l)
+                if a:
+                    found = (cand, a, l)
+                    break
+            if found:
+                artist_name, adb, lfm_a = found
+            elif lfm_first:
+                lfm_a = lfm_first[1]
+                corrected = lfm_a.get("name") or lfm_first[0]
+                adb = await self.audiodb_artist(corrected) if norm(corrected) != norm(lfm_first[0]) else None
+                artist_name = corrected
+            if artist_name != candidates[0] and title:
+                adb_t, lfm_t = await asyncio.gather(
+                    self.audiodb_track(artist_name, title), self.lastfm_track(artist_name, title)
+                )
 
         mb = wiki = None
         need_bio = not (adb or {}).get("bio") and not (lfm_a or {}).get("bio")
         need_photo = not (adb or {}).get("thumb") and not (adb or {}).get("fanart")
         need_genre = not (adb or {}).get("genres") and not (lfm_a or {}).get("tags")
         if artist_name and (need_bio or need_photo or need_genre):
-            mb = await self.musicbrainz_artist((adb or {}).get("name") or (lfm_a or {}).get("name") or artist_name, (adb or {}).get("mbid"))
+            if on_partial:
+                on_partial(self._assemble(artist_raw, artist_name, title, adb, lfm_a, adb_t, lfm_t, None, None))
+            mb = await self.musicbrainz_artist(
+                (adb or {}).get("name") or (lfm_a or {}).get("name") or artist_name, (adb or {}).get("mbid")
+            )
             if mb and (need_bio or need_photo):
                 wiki = await self.wikipedia_summary(mb)
 
+        return self._assemble(artist_raw, artist_name, title, adb, lfm_a, adb_t, lfm_t, mb, wiki)
+
+    @staticmethod
+    def _assemble(
+        artist_raw: str,
+        artist_name: str,
+        title: str,
+        adb: dict | None,
+        lfm_a: dict | None,
+        adb_t: dict | None,
+        lfm_t: dict | None,
+        mb: dict | None,
+        wiki: dict | None,
+    ) -> dict[str, Any]:
         adb, lfm_a, adb_t, lfm_t, mb, wiki = (x or {} for x in (adb, lfm_a, adb_t, lfm_t, mb, wiki))
         name = adb.get("name") or lfm_a.get("name") or artist_name
 

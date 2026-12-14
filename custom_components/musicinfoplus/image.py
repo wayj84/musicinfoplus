@@ -61,6 +61,18 @@ class MusicInfoImage(MusicInfoEntity, ImageEntity):
         return self._attr_content_type
 
     @property
+    def entity_picture(self) -> str | None:
+        """Add a version to the address so every card reloads when the picture changes.
+
+        Home Assistant's own address only changes when its token rotates (every few
+        minutes), so browsers kept showing the old, cached picture until then.
+        """
+        base = super().entity_picture
+        if not base or not self._last_updated:
+            return base
+        return f"{base}&v={int(self._last_updated.timestamp() * 1000)}"
+
+    @property
     def available(self) -> bool:
         return super().available and bool(self._url)
 
@@ -73,7 +85,18 @@ class MusicInfoImage(MusicInfoEntity, ImageEntity):
         self._url = url
         self._cached_image = None
         self._last_updated = dt_util.utcnow() if url else None
+        if url and self.hass is not None and self.entity_id:
+            # Download it now, so it's ready the moment a card asks for it.
+            self.hass.async_create_background_task(self._async_prefetch(url), f"{self.entity_id} prefetch")
         return True
+
+    async def _async_prefetch(self, url: str) -> None:
+        if url != self._url or self._cached_image is not None:
+            return
+        image = await self._async_load_image_from_url(url)
+        if image is not None and url == self._url:
+            self._cached_image = image
+            self._attr_content_type = image.content_type
 
     @callback
     def _handle_coordinator_update(self) -> None:

@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Callable
 from datetime import datetime
 import logging
+import time
 from typing import Any
 
 from homeassistant.config_entries import ConfigEntry
@@ -115,25 +116,35 @@ class MusicInfoCoordinator(DataUpdateCoordinator[dict[str, Any] | None]):
         if key is None:
             return
         artist, title = key
+        started = time.monotonic()
+
+        @callback
+        def publish(info: dict[str, Any], final: bool) -> None:
+            if key != self._latest:
+                _LOGGER.debug("%s: dropped result for %s - %s, track changed", self.player, *key)
+                return
+            info.update(
+                {
+                    "media_artist": artist,
+                    "media_title": title,
+                    "source_entity": self.player,
+                    "musicinfoplus_version": VERSION,
+                    "complete": final,
+                }
+            )
+            self._shown = key
+            _LOGGER.debug(
+                "%s: %s info for %s - %s after %.1fs",
+                self.player, "full" if final else "first", artist, title, time.monotonic() - started,
+            )
+            self.async_set_updated_data(info)
+
         try:
-            info = await self.lookup.lookup(artist, title)
+            info = await self.lookup.lookup(artist, title, lambda partial: publish(partial, False))
         except Exception:  # noqa: BLE001 - never let a bad lookup kill the listener
             _LOGGER.exception("MusicInfoPlus lookup failed for %s - %s", artist, title)
             return
-        if key != self._latest:
-            _LOGGER.debug("%s: dropped result for %s - %s, track changed", self.player, *key)
-            return
-        info.update(
-            {
-                "media_artist": artist,
-                "media_title": title,
-                "source_entity": self.player,
-                "musicinfoplus_version": VERSION,
-            }
-        )
-        self._shown = key
-        _LOGGER.debug("%s: updated for %s - %s", self.player, *key)
-        self.async_set_updated_data(info)
+        publish(info, True)
 
     async def async_refresh_now(self, clear_cache: bool = False) -> None:
         """Look the current track up again (used by the refresh service)."""

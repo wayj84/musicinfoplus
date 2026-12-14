@@ -5,6 +5,7 @@ import re
 from unittest.mock import patch
 
 import httpx
+import pytest
 
 from homeassistant import config_entries
 from homeassistant.core import HomeAssistant
@@ -80,6 +81,21 @@ def mock_apis(aioclient_mock: AiohttpClientMocker) -> None:
     )
 
 
+FETCHED: list[str] = []
+
+
+@pytest.fixture(autouse=True)
+def fake_image_download():
+    FETCHED.clear()
+
+    async def fake_fetch(self, url):
+        FETCHED.append(url)
+        return httpx.Response(200, content=b"\xff\xd8\xffJPEGDATA", headers={"content-type": "image/jpeg"})
+
+    with patch("custom_components.musicinfoplus.image.MusicInfoImage._fetch_url", fake_fetch):
+        yield
+
+
 def test_name_cleanup():
     assert clean_title("Yellow - 2011 Remaster") == "Yellow"
     assert clean_title("Song (feat. Someone)") == "Song"
@@ -148,18 +164,15 @@ async def test_full_flow(hass: HomeAssistant, aioclient_mock: AiohttpClientMocke
     assert hass.states.get(ids["artist_logo"]).attributes["url"].endswith("logo.png")
 
     # The image proxy serves the remote picture
-    fetched = []
-
-    async def fake_fetch(self, url):
-        fetched.append(url)
-        return httpx.Response(200, content=b"\xff\xd8\xffJPEGDATA", headers={"content-type": "image/jpeg"})
-
     client = await hass_client()
-    with patch("custom_components.musicinfoplus.image.MusicInfoImage._fetch_url", fake_fetch):
-        resp = await client.get(photo.attributes["entity_picture"])
-    assert fetched == ["https://r2.theaudiodb.com/thumb.jpg"]
+    # Downloaded in the background as soon as the track changed
+    assert "https://r2.theaudiodb.com/thumb.jpg" in FETCHED
+    n = len(FETCHED)
+    assert "&v=" in photo.attributes["entity_picture"]
+    resp = await client.get(photo.attributes["entity_picture"])
     assert resp.status == 200
     assert await resp.read() == b"\xff\xd8\xffJPEGDATA"
+    assert len(FETCHED) == n  # served from the prefetch, no second download
 
     # Slideshow moves on
     slide = hass.states.get(ids["artist_slideshow"])
@@ -167,7 +180,9 @@ async def test_full_flow(hass: HomeAssistant, aioclient_mock: AiohttpClientMocke
     assert slide.attributes["count"] == 3
     async_fire_time_changed(hass, dt_util.utcnow() + timedelta(seconds=20))
     await hass.async_block_till_done()
-    assert hass.states.get(ids["artist_slideshow"]).attributes["url"] != first_url
+    new_slide = hass.states.get(ids["artist_slideshow"])
+    assert new_slide.attributes["url"] != first_url
+    assert new_slide.attributes["entity_picture"] != slide.attributes["entity_picture"]
 
     # Card JS is served
     resp = await client.get("/musicinfoplus/musicinfoplus.js")
