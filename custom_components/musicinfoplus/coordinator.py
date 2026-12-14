@@ -55,7 +55,9 @@ class MusicInfoCoordinator(DataUpdateCoordinator[dict[str, Any] | None]):
             entry.options.get(CONF_LASTFM_KEY),
             entry.options.get(CONF_AUDIODB_KEY),
         )
-        self._key: tuple[str, str] | None = None
+        self._latest: tuple[str, str] | None = None  # last track the player reported
+        self._scheduled: tuple[str, str] | None = None  # track the pending lookup is for
+        self._shown: tuple[str, str] | None = None  # track the entities currently show
         self._cancel_timer: Callable[[], None] | None = None
         self.data = None
 
@@ -71,9 +73,7 @@ class MusicInfoCoordinator(DataUpdateCoordinator[dict[str, Any] | None]):
         @callback
         def stop() -> None:
             unsub()
-            if self._cancel_timer:
-                self._cancel_timer()
-                self._cancel_timer = None
+            self._cancel()
 
         return stop
 
@@ -85,24 +85,33 @@ class MusicInfoCoordinator(DataUpdateCoordinator[dict[str, Any] | None]):
     def _evaluate(self, state: State | None) -> None:
         key = playing_key(state)
         if key is None:
-            # Paused/idle: keep the last info unless asked to clear it.
-            if self._cancel_timer:
-                self._cancel_timer()
-                self._cancel_timer = None
-            if self.clear_when_idle and self._key is not None:
-                self._key = None
+            # Paused/idle. Any lookup already waiting still finishes, because many
+            # players flick to idle for a moment while changing track.
+            if self.clear_when_idle and (self._shown is not None or self._latest is not None):
+                self._cancel()
+                self._latest = None
+                self._shown = None
                 self.async_set_updated_data(None)
             return
-        if key == self._key:
-            return
-        self._key = key
+        self._latest = key
+        if key == self._shown and self._cancel_timer is None:
+            return  # already showing this track
+        if key == self._scheduled and self._cancel_timer is not None:
+            return  # already waiting to look this one up
+        _LOGGER.debug("%s: new track %s - %s", self.player, *key)
+        self._cancel()
+        self._scheduled = key
+        self._cancel_timer = async_call_later(self.hass, DEBOUNCE_SECONDS, self._async_run)
+
+    @callback
+    def _cancel(self) -> None:
         if self._cancel_timer:
             self._cancel_timer()
-        self._cancel_timer = async_call_later(self.hass, DEBOUNCE_SECONDS, self._async_run)
+            self._cancel_timer = None
 
     async def _async_run(self, _now: datetime) -> None:
         self._cancel_timer = None
-        key = self._key
+        key = self._scheduled
         if key is None:
             return
         artist, title = key
@@ -111,8 +120,9 @@ class MusicInfoCoordinator(DataUpdateCoordinator[dict[str, Any] | None]):
         except Exception:  # noqa: BLE001 - never let a bad lookup kill the listener
             _LOGGER.exception("MusicInfoPlus lookup failed for %s - %s", artist, title)
             return
-        if key != self._key:
-            return  # track changed while we were looking it up
+        if key != self._latest:
+            _LOGGER.debug("%s: dropped result for %s - %s, track changed", self.player, *key)
+            return
         info.update(
             {
                 "media_artist": artist,
@@ -121,11 +131,14 @@ class MusicInfoCoordinator(DataUpdateCoordinator[dict[str, Any] | None]):
                 "musicinfoplus_version": VERSION,
             }
         )
+        self._shown = key
+        _LOGGER.debug("%s: updated for %s - %s", self.player, *key)
         self.async_set_updated_data(info)
 
     async def async_refresh_now(self, clear_cache: bool = False) -> None:
         """Look the current track up again (used by the refresh service)."""
         if clear_cache:
             self.lookup._cache.clear()  # noqa: SLF001
-        self._key = None
+        self._shown = None
+        self._cancel()
         self._evaluate(self.hass.states.get(self.player))

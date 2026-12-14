@@ -224,3 +224,25 @@ async def test_bad_lastfm_key_and_duplicate(hass: HomeAssistant, aioclient_mock:
     result = await hass.config_entries.options.async_configure(result["flow_id"], {"lastfm_api_key": "BAD"})
     assert result["type"] is FlowResultType.FORM
     assert result["errors"] == {"lastfm_api_key": "invalid_lastfm_key"}
+
+
+async def test_track_change_with_brief_pause(hass: HomeAssistant, aioclient_mock: AiohttpClientMocker):
+    """Many players flick to paused/idle for a moment when the track changes."""
+    entry = await _setup(hass, aioclient_mock)
+    ent_reg = er.async_get(hass)
+    artist_id = next(
+        e.entity_id for e in er.async_entries_for_config_entry(ent_reg, entry.entry_id) if e.translation_key == "artist"
+    )
+    await _play(hass, "Coldplay", "Yellow")
+    assert hass.states.get(artist_id).state == "Coldplay"
+
+    attrs = {"media_artist": "Obscure Band", "media_title": "Something"}
+    hass.states.async_set(PLAYER, "playing", attrs)
+    await hass.async_block_till_done()
+    hass.states.async_set(PLAYER, "idle", attrs)  # blip before the debounce fires
+    await hass.async_block_till_done()
+    hass.states.async_set(PLAYER, "playing", attrs)
+    await hass.async_block_till_done()
+    async_fire_time_changed(hass, dt_util.utcnow() + timedelta(seconds=5))
+    await hass.async_block_till_done(wait_background_tasks=True)
+    assert hass.states.get(artist_id).state == "Obscure Band"
