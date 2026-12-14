@@ -180,6 +180,36 @@ class SharedCache:
         return value
 
 
+LRC_TIME = re.compile(r"\[(\d+):(\d+(?:[.:]\d+)?)\]")
+
+
+def parse_lrc(lrc: str) -> list[dict[str, Any]]:
+    """'[01:02.50] words' -> [{'time': 62.5, 'text': 'words'}], sorted by time."""
+    out = []
+    for raw in (lrc or "").splitlines():
+        stamps = LRC_TIME.findall(raw)
+        if not stamps:
+            continue
+        text = LRC_TIME.sub("", raw).strip()
+        for mins, secs in stamps:
+            out.append({"time": round(int(mins) * 60 + float(secs.replace(":", ".")), 2), "text": text})
+    out.sort(key=lambda x: x["time"])
+    return out
+
+
+def _best_lyrics(results: list[dict], artist: str, duration: int | None) -> dict | None:
+    """Pick the search result that best matches the artist and length."""
+    def score(r: dict) -> tuple:
+        same_artist = norm(r.get("artistName")) == norm(artist)
+        off = abs((r.get("duration") or 0) - duration) if duration else 0
+        return (not same_artist, off > 3, not r.get("syncedLyrics"), off)
+
+    usable = [r for r in results if r.get("syncedLyrics") or r.get("plainLyrics") or r.get("instrumental")]
+    if duration:
+        usable = [r for r in usable if abs((r.get("duration") or 0) - duration) <= 10]
+    return min(usable, key=score) if usable else None
+
+
 # --------------------------------------------------------------------------
 # Lookup
 # --------------------------------------------------------------------------
@@ -414,6 +444,38 @@ class MusicLookup:
 
         return await self._cache.cached(f"wiki:{mb['mbid']}", fetch)
 
+    # ---------------- Lyrics (LRCLIB) ----------------
+
+    async def lyrics(self, artist: str, title: str, album: str | None, duration: float | None) -> dict | None:
+        dur = int(round(duration)) if duration and 0 < duration <= 3600 else None
+
+        async def fetch() -> dict | None:
+            rec = None
+            if dur:
+                qs = f"artist_name={quote(artist)}&track_name={quote(title)}&duration={dur}"
+                if album:
+                    qs += f"&album_name={quote(album)}"
+                rec = await self._json(f"https://lrclib.net/api/get?{qs}")
+            if not rec:
+                results = await self._json(
+                    f"https://lrclib.net/api/search?track_name={quote(title)}&artist_name={quote(artist)}"
+                )
+                rec = _best_lyrics(results or [], artist, dur)
+            if not rec:
+                return None
+            synced = rec.get("syncedLyrics") or ""
+            lines = parse_lrc(synced)
+            plain = rec.get("plainLyrics") or "\n".join(x["text"] for x in lines)
+            return {
+                "instrumental": bool(rec.get("instrumental")),
+                "plain": plain,
+                "synced": synced,
+                "lines": lines,
+                "id": rec.get("id"),
+            }
+
+        return await self._cache.cached(f"lrc:{norm(artist)}:{norm(title)}:{dur or 0}", fetch)
+
     # ---------------- Everything together ----------------
 
     async def lookup(
@@ -421,12 +483,23 @@ class MusicLookup:
         artist_raw: str,
         title_raw: str,
         on_partial: Callable[[dict[str, Any]], None] | None = None,
+        album: str | None = None,
+        duration: float | None = None,
+        with_lyrics: bool = True,
     ) -> dict[str, Any]:
         """Look everything up. If the slow sources are needed, on_partial gets the
         fast results first so they can be shown straight away."""
         title = clean_title(title_raw)
         candidates = artist_candidates(artist_raw)
         artist_name = candidates[0] if candidates else ""
+
+        # Lyrics only depend on what the player says, so fetch them alongside everything else.
+        lyrics_task = (
+            asyncio.ensure_future(self.lyrics(candidates[0], title, album, duration))
+            if with_lyrics and artist_name and title
+            else None
+        )
+        lyrics: dict | None = None
 
         # Ask for the first artist name and its track all at once; most of the
         # time that first name is the right one.
@@ -468,14 +541,18 @@ class MusicLookup:
         need_genre = not (adb or {}).get("genres") and not (lfm_a or {}).get("tags")
         if artist_name and (need_bio or need_photo or need_genre):
             if on_partial:
-                on_partial(self._assemble(artist_raw, artist_name, title, adb, lfm_a, adb_t, lfm_t, None, None))
+                if lyrics_task and lyrics_task.done():
+                    lyrics = lyrics_task.result()
+                on_partial(self._assemble(artist_raw, artist_name, title, adb, lfm_a, adb_t, lfm_t, None, None, lyrics))
             mb = await self.musicbrainz_artist(
                 (adb or {}).get("name") or (lfm_a or {}).get("name") or artist_name, (adb or {}).get("mbid")
             )
             if mb and (need_bio or need_photo):
                 wiki = await self.wikipedia_summary(mb)
 
-        return self._assemble(artist_raw, artist_name, title, adb, lfm_a, adb_t, lfm_t, mb, wiki)
+        if lyrics_task:
+            lyrics = await lyrics_task
+        return self._assemble(artist_raw, artist_name, title, adb, lfm_a, adb_t, lfm_t, mb, wiki, lyrics)
 
     @staticmethod
     def _assemble(
@@ -488,6 +565,7 @@ class MusicLookup:
         lfm_t: dict | None,
         mb: dict | None,
         wiki: dict | None,
+        lyrics: dict | None = None,
     ) -> dict[str, Any]:
         adb, lfm_a, adb_t, lfm_t, mb, wiki = (x or {} for x in (adb, lfm_a, adb_t, lfm_t, mb, wiki))
         name = adb.get("name") or lfm_a.get("name") or artist_name
@@ -538,4 +616,9 @@ class MusicLookup:
             "track_listeners": lfm_t.get("listeners") or 0,
             "track_playcount": lfm_t.get("playcount") or 0,
             "track_lastfm_url": lfm_t.get("url", ""),
+            "lyrics": (lyrics or {}).get("plain", ""),
+            "lyrics_synced": (lyrics or {}).get("synced", ""),
+            "lyrics_lines": (lyrics or {}).get("lines", []),
+            "lyrics_instrumental": bool((lyrics or {}).get("instrumental")),
+            "lyrics_found": lyrics is not None,
         }

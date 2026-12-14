@@ -3,16 +3,15 @@
 from __future__ import annotations
 
 DOMAIN = "musicinfoplus"
-VERSION = "1.1.1"
+VERSION = "1.2.0"
 
 CONF_MEDIA_PLAYER = "media_player"
 CONF_LASTFM_KEY = "lastfm_api_key"
 CONF_AUDIODB_KEY = "audiodb_api_key"
 CONF_CLEAR_WHEN_IDLE = "clear_when_idle"
-CONF_SLIDESHOW_INTERVAL = "slideshow_interval"
+CONF_LYRICS = "lyrics"
 
 DEFAULT_AUDIODB_KEY = "123"
-DEFAULT_SLIDESHOW_INTERVAL = 15
 
 FRONTEND_URL = "/musicinfoplus/musicinfoplus.js"
 

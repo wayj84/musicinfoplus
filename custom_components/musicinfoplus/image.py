@@ -1,26 +1,36 @@
-"""Image entities: artist photo, fanart, logo, and a slideshow of all photos."""
+"""Image entities: artist photo, fanart, logo and four extra photos."""
 
 from __future__ import annotations
 
 from collections.abc import Callable
-from datetime import timedelta
 from typing import Any
 
 from homeassistant.components.image import ImageEntity
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant, callback
+from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
-from homeassistant.helpers.event import async_track_time_interval
 from homeassistant.util import dt as dt_util
 
-from .const import CONF_SLIDESHOW_INTERVAL, DEFAULT_SLIDESHOW_INTERVAL
+from .const import DOMAIN
 from .coordinator import MusicInfoCoordinator
 from .entity import MusicInfoEntity
+
+def extra_photos(d: dict[str, Any]) -> list[str]:
+    """Photos not already used as the main photo or fanart."""
+    used = {d.get("artist_photo"), d.get("artist_background")}
+    return [p for p in d.get("artist_photos") or [] if p not in used]
+
+
+def _extra(n: int) -> Callable[[dict[str, Any]], str]:
+    return lambda d: (extra_photos(d) + [""] * 4)[n]
+
 
 IMAGES: dict[str, Callable[[dict[str, Any]], str]] = {
     "artist_photo": lambda d: d.get("artist_photo") or "",
     "artist_fanart": lambda d: d.get("artist_background") or d.get("artist_photo") or "",
     "artist_logo": lambda d: d.get("artist_logo") or "",
+    **{f"artist_image_{n + 1}": _extra(n) for n in range(4)},
 }
 
 
@@ -28,10 +38,11 @@ async def async_setup_entry(
     hass: HomeAssistant, entry: ConfigEntry, async_add_entities: AddEntitiesCallback
 ) -> None:
     coordinator: MusicInfoCoordinator = entry.runtime_data
-    interval = int(entry.options.get(CONF_SLIDESHOW_INTERVAL, DEFAULT_SLIDESHOW_INTERVAL) or 0)
-    entities: list[ImageEntity] = [MusicInfoImage(coordinator, k, fn) for k, fn in IMAGES.items()]
-    entities.append(MusicInfoSlideshow(coordinator, max(interval, 3)))
-    async_add_entities(entities)
+    # The slideshow image was replaced by four extra images in 1.2.0.
+    ent_reg = er.async_get(hass)
+    if old := ent_reg.async_get_entity_id("image", DOMAIN, f"{entry.entry_id}_artist_slideshow"):
+        ent_reg.async_remove(old)
+    async_add_entities(MusicInfoImage(coordinator, k, fn) for k, fn in IMAGES.items())
 
 
 class MusicInfoImage(MusicInfoEntity, ImageEntity):
@@ -108,45 +119,3 @@ class MusicInfoImage(MusicInfoEntity, ImageEntity):
         if not self._url:
             return None
         return {"url": self._url, "artist": self.info.get("artist")}
-
-
-class MusicInfoSlideshow(MusicInfoImage):
-    """Cycles through every photo found for the artist."""
-
-    def __init__(self, coordinator: MusicInfoCoordinator, interval: int) -> None:
-        self._index = 0
-        super().__init__(coordinator, "artist_slideshow", None)
-        self._interval = timedelta(seconds=interval)
-
-    def _photos(self) -> list[str]:
-        return list(self.info.get("artist_photos") or [])
-
-    def _current_url(self) -> str:
-        photos = self._photos()
-        if not photos:
-            return ""
-        return photos[self._index % len(photos)]
-
-    @callback
-    def _handle_coordinator_update(self) -> None:
-        self._index = 0
-        super()._handle_coordinator_update()
-
-    async def async_added_to_hass(self) -> None:
-        await super().async_added_to_hass()
-        self.async_on_remove(async_track_time_interval(self.hass, self._tick, self._interval))
-
-    @callback
-    def _tick(self, _now) -> None:
-        if len(self._photos()) < 2:
-            return
-        self._index += 1
-        if self._set_url(self._current_url()):
-            self.async_write_ha_state()
-
-    @property
-    def extra_state_attributes(self) -> dict[str, Any] | None:
-        attrs = super().extra_state_attributes
-        if attrs is not None:
-            attrs.update({"index": self._index % max(len(self._photos()), 1), "count": len(self._photos())})
-        return attrs

@@ -18,6 +18,7 @@ from .const import (
     CONF_AUDIODB_KEY,
     CONF_CLEAR_WHEN_IDLE,
     CONF_LASTFM_KEY,
+    CONF_LYRICS,
     CONF_MEDIA_PLAYER,
     DEBOUNCE_SECONDS,
     DOMAIN,
@@ -50,6 +51,7 @@ class MusicInfoCoordinator(DataUpdateCoordinator[dict[str, Any] | None]):
         super().__init__(hass, _LOGGER, config_entry=entry, name=f"{DOMAIN} {entry.title}")
         self.player: str = entry.data[CONF_MEDIA_PLAYER]
         self.clear_when_idle: bool = entry.options.get(CONF_CLEAR_WHEN_IDLE, False)
+        self.with_lyrics: bool = entry.options.get(CONF_LYRICS, True)
         self.lookup = MusicLookup(
             async_get_clientsession(hass),
             cache,
@@ -117,6 +119,9 @@ class MusicInfoCoordinator(DataUpdateCoordinator[dict[str, Any] | None]):
             return
         artist, title = key
         started = time.monotonic()
+        attrs = (self.hass.states.get(self.player) or State(self.player, "unknown")).attributes
+        album = attrs.get("media_album_name")
+        duration = attrs.get("media_duration")
 
         @callback
         def publish(info: dict[str, Any], final: bool) -> None:
@@ -140,7 +145,14 @@ class MusicInfoCoordinator(DataUpdateCoordinator[dict[str, Any] | None]):
             self.async_set_updated_data(info)
 
         try:
-            info = await self.lookup.lookup(artist, title, lambda partial: publish(partial, False))
+            info = await self.lookup.lookup(
+                artist,
+                title,
+                lambda partial: publish(partial, False),
+                album=album,
+                duration=duration if isinstance(duration, (int, float)) else None,
+                with_lyrics=self.with_lyrics,
+            )
         except Exception:  # noqa: BLE001 - never let a bad lookup kill the listener
             _LOGGER.exception("MusicInfoPlus lookup failed for %s - %s", artist, title)
             return

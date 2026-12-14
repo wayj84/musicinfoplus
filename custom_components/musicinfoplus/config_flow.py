@@ -14,9 +14,6 @@ from homeassistant.helpers.selector import (
     BooleanSelector,
     EntitySelector,
     EntitySelectorConfig,
-    NumberSelector,
-    NumberSelectorConfig,
-    NumberSelectorMode,
     TextSelector,
 )
 
@@ -24,10 +21,9 @@ from .const import (
     CONF_AUDIODB_KEY,
     CONF_CLEAR_WHEN_IDLE,
     CONF_LASTFM_KEY,
+    CONF_LYRICS,
     CONF_MEDIA_PLAYER,
-    CONF_SLIDESHOW_INTERVAL,
     DEFAULT_AUDIODB_KEY,
-    DEFAULT_SLIDESHOW_INTERVAL,
     DOMAIN,
 )
 from .lookup import MusicLookup, SharedCache
@@ -36,9 +32,7 @@ OPTIONS_SCHEMA = vol.Schema(
     {
         vol.Optional(CONF_LASTFM_KEY, default=""): TextSelector(),
         vol.Optional(CONF_AUDIODB_KEY, default=DEFAULT_AUDIODB_KEY): TextSelector(),
-        vol.Optional(CONF_SLIDESHOW_INTERVAL, default=DEFAULT_SLIDESHOW_INTERVAL): NumberSelector(
-            NumberSelectorConfig(min=3, max=600, step=1, unit_of_measurement="s", mode=NumberSelectorMode.BOX)
-        ),
+        vol.Optional(CONF_LYRICS, default=True): BooleanSelector(),
         vol.Optional(CONF_CLEAR_WHEN_IDLE, default=False): BooleanSelector(),
     }
 )
@@ -59,7 +53,7 @@ def _clean(options: dict[str, Any]) -> dict[str, Any]:
     out = dict(options)
     out[CONF_LASTFM_KEY] = (out.get(CONF_LASTFM_KEY) or "").strip()
     out[CONF_AUDIODB_KEY] = (out.get(CONF_AUDIODB_KEY) or "").strip() or DEFAULT_AUDIODB_KEY
-    out[CONF_SLIDESHOW_INTERVAL] = int(out.get(CONF_SLIDESHOW_INTERVAL) or DEFAULT_SLIDESHOW_INTERVAL)
+    out.pop("slideshow_interval", None)  # option removed in 1.2.0
     return out
 
 

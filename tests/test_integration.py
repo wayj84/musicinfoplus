@@ -79,6 +79,20 @@ def mock_apis(aioclient_mock: AiohttpClientMocker) -> None:
     aioclient_mock.get(
         re.compile(r"audioscrobbler\.com.*api_key=BAD"), json={"error": 10, "message": "Invalid API key"}
     )
+    aioclient_mock.get(
+        re.compile(r"lrclib\.net/api/get\?artist_name=Coldplay&track_name=Yellow&duration=269"),
+        json={
+            "id": 1,
+            "trackName": "Yellow",
+            "artistName": "Coldplay",
+            "duration": 269,
+            "instrumental": False,
+            "plainLyrics": "line one\nline two\nline three",
+            "syncedLyrics": "[00:00.00] line one\n[00:05.00] line two\n[00:10.50] line three",
+        },
+    )
+    aioclient_mock.get(re.compile(r"lrclib\.net/api/search"), json=[])
+    aioclient_mock.get(re.compile(r"lrclib\.net/api/get"), status=404, json={"statusCode": 404})
 
 
 FETCHED: list[str] = []
@@ -118,9 +132,9 @@ async def _setup(hass: HomeAssistant, aioclient_mock, **options):
     return result["result"]
 
 
-async def _play(hass, artist, title):
+async def _play(hass, artist, title, **extra):
     hass.states.async_set(
-        PLAYER, "playing", {"friendly_name": "Spotify", "media_artist": artist, "media_title": title}
+        PLAYER, "playing", {"friendly_name": "Spotify", "media_artist": artist, "media_title": title, **extra}
     )
     await hass.async_block_till_done()
     async_fire_time_changed(hass, dt_util.utcnow() + timedelta(seconds=2))
@@ -134,7 +148,7 @@ async def test_full_flow(hass: HomeAssistant, aioclient_mock: AiohttpClientMocke
     ent_reg = er.async_get(hass)
     ids = {e.translation_key: e.entity_id for e in er.async_entries_for_config_entry(ent_reg, entry.entry_id)}
     print(ids)
-    assert len(ids) == 10
+    assert len(ids) == 15
 
     # Nothing playing yet
     assert hass.states.get(ids["artist"]).state == "unknown"
@@ -174,15 +188,10 @@ async def test_full_flow(hass: HomeAssistant, aioclient_mock: AiohttpClientMocke
     assert await resp.read() == b"\xff\xd8\xffJPEGDATA"
     assert len(FETCHED) == n  # served from the prefetch, no second download
 
-    # Slideshow moves on
-    slide = hass.states.get(ids["artist_slideshow"])
-    first_url = slide.attributes["url"]
-    assert slide.attributes["count"] == 3
-    async_fire_time_changed(hass, dt_util.utcnow() + timedelta(seconds=20))
-    await hass.async_block_till_done()
-    new_slide = hass.states.get(ids["artist_slideshow"])
-    assert new_slide.attributes["url"] != first_url
-    assert new_slide.attributes["entity_picture"] != slide.attributes["entity_picture"]
+    # Extra images: only one spare photo, so 2-4 are blank
+    assert hass.states.get(ids["artist_image_1"]).attributes["url"].endswith("f2.jpg")
+    for n in (2, 3, 4):
+        assert hass.states.get(ids[f"artist_image_{n}"]).state == "unavailable"
 
     # Card JS is served
     resp = await client.get("/musicinfoplus/musicinfoplus.js")
@@ -212,6 +221,47 @@ async def test_full_flow(hass: HomeAssistant, aioclient_mock: AiohttpClientMocke
 
     # Unload cleanly
     assert await hass.config_entries.async_unload(entry.entry_id)
+
+
+async def test_lyrics(hass: HomeAssistant, aioclient_mock: AiohttpClientMocker, freezer):
+    entry = await _setup(hass, aioclient_mock)
+    ids = {
+        e.translation_key: e.entity_id
+        for e in er.async_entries_for_config_entry(er.async_get(hass), entry.entry_id)
+    }
+    await _play(
+        hass, "Coldplay", "Yellow - 2011 Remaster",
+        media_duration=269, media_position=0, media_position_updated_at=dt_util.utcnow(),
+    )
+    lyr = hass.states.get(ids["lyrics"])
+    assert lyr.state == "synced"
+    assert lyr.attributes["text"].startswith("line one")
+    assert len(lyr.attributes["lines"]) == 3
+    assert "lyrics" not in hass.states.get(ids["artist"]).attributes
+
+    line = hass.states.get(ids["lyrics_line"])
+    assert line.state == "line one"
+    assert line.attributes["next_line"] == "line two"
+
+    freezer.tick(6)
+    async_fire_time_changed(hass)
+    await hass.async_block_till_done()
+    line = hass.states.get(ids["lyrics_line"])
+    assert line.state == "line two"
+    assert line.attributes["previous_line"] == "line one"
+
+    # Seeking (the player reports a new position) jumps straight to the right line
+    attrs = dict(hass.states.get(PLAYER).attributes)
+    attrs.update(media_position=11, media_position_updated_at=dt_util.utcnow())
+    hass.states.async_set(PLAYER, "playing", attrs)
+    await hass.async_block_till_done()
+    assert hass.states.get(ids["lyrics_line"]).state == "line three"
+
+    # A track with no lyrics clears it
+    await _play(hass, "Coldplay", "Clocks", media_duration=300, media_position=0,
+                media_position_updated_at=dt_util.utcnow())
+    assert hass.states.get(ids["lyrics"]).state == "not_found"
+    assert hass.states.get(ids["lyrics_line"]).state == "unknown"
 
 
 async def test_clear_when_idle(hass: HomeAssistant, aioclient_mock: AiohttpClientMocker):

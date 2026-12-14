@@ -2,15 +2,18 @@
 
 from __future__ import annotations
 
+from bisect import bisect_right
 from collections.abc import Callable
 from dataclasses import dataclass, field
 import re
 from typing import Any
 
-from homeassistant.components.sensor import SensorEntity, SensorEntityDescription
+from homeassistant.components.sensor import SensorDeviceClass, SensorEntity, SensorEntityDescription
 from homeassistant.config_entries import ConfigEntry
-from homeassistant.core import HomeAssistant
+from homeassistant.core import Event, EventStateChangedData, HomeAssistant, callback
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
+from homeassistant.helpers.event import async_call_later, async_track_state_change_event
+from homeassistant.util import dt as dt_util
 
 from .coordinator import MusicInfoCoordinator
 from .entity import MusicInfoEntity
@@ -38,8 +41,21 @@ def first(lst: list | None) -> Any:
 
 # Big attributes are kept off the recorder so the database doesn't grow.
 BIG = frozenset(
-    {"bio", "text", "artist_photos", "photos", "similar_artists", "artists", "track_description", "description"}
+    {
+        "bio", "text", "artist_photos", "photos", "similar_artists", "artists", "track_description",
+        "description", "synced", "lines", "previous_line", "next_line",
+    }
 )
+
+
+def lyrics_state(d: dict[str, Any]) -> str:
+    if d.get("lyrics_instrumental"):
+        return "instrumental"
+    if d.get("lyrics_lines"):
+        return "synced"
+    if d.get("lyrics"):
+        return "plain"
+    return "not_found"
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -53,8 +69,8 @@ SENSORS: tuple[MusicInfoSensorDescription, ...] = (
         key="artist",
         icon="mdi:account-music",
         value_fn=lambda d: d.get("artist"),
-        # Everything, so one entity can drive a whole card or template.
-        attrs_fn=lambda d: dict(d),
+        # Everything except lyrics, so one entity can drive a whole card or template.
+        attrs_fn=lambda d: {k: v for k, v in d.items() if not k.startswith("lyrics")},
     ),
     MusicInfoSensorDescription(
         key="genre",
@@ -103,6 +119,19 @@ SENSORS: tuple[MusicInfoSensorDescription, ...] = (
         },
     ),
     MusicInfoSensorDescription(
+        key="lyrics",
+        icon="mdi:script-text",
+        device_class=SensorDeviceClass.ENUM,
+        options=["synced", "plain", "instrumental", "not_found"],
+        value_fn=lyrics_state,
+        attrs_fn=lambda d: {
+            "text": d.get("lyrics", ""),
+            "synced": d.get("lyrics_synced", ""),
+            "lines": d.get("lyrics_lines", []),
+            "source": "LRCLIB" if d.get("lyrics_found") else None,
+        },
+    ),
+    MusicInfoSensorDescription(
         key="origin",
         icon="mdi:map-marker",
         value_fn=lambda d: d.get("country") or None,
@@ -123,7 +152,10 @@ async def async_setup_entry(
     hass: HomeAssistant, entry: ConfigEntry, async_add_entities: AddEntitiesCallback
 ) -> None:
     coordinator: MusicInfoCoordinator = entry.runtime_data
-    async_add_entities(MusicInfoSensor(coordinator, d) for d in SENSORS)
+    entities: list[SensorEntity] = [MusicInfoSensor(coordinator, d) for d in SENSORS]
+    if coordinator.with_lyrics:
+        entities.append(LyricsLineSensor(coordinator))
+    async_add_entities(entities)
 
 
 class MusicInfoSensor(MusicInfoEntity, SensorEntity):
@@ -145,3 +177,108 @@ class MusicInfoSensor(MusicInfoEntity, SensorEntity):
         if not self.coordinator.data:
             return None
         return self.entity_description.attrs_fn(self.info)
+
+
+class LyricsLineSensor(MusicInfoEntity, SensorEntity):
+    """The lyric line being sung right now, kept in time with the player."""
+
+    _attr_icon = "mdi:microphone-variant"
+    _unrecorded_attributes = BIG
+
+    def __init__(self, coordinator: MusicInfoCoordinator) -> None:
+        super().__init__(coordinator, "lyrics_line")
+        self._index: int | None = None
+        self._position: float | None = None
+        self._cancel_timer: Callable[[], None] | None = None
+
+    async def async_added_to_hass(self) -> None:
+        await super().async_added_to_hass()
+        self.async_on_remove(
+            async_track_state_change_event(self.hass, [self.coordinator.player], self._on_player_change)
+        )
+        self.async_on_remove(self._cancel)
+        self._sync()
+
+    @callback
+    def _cancel(self) -> None:
+        if self._cancel_timer:
+            self._cancel_timer()
+            self._cancel_timer = None
+
+    @callback
+    def _on_player_change(self, _event: Event[EventStateChangedData]) -> None:
+        self._sync()
+        self.async_write_ha_state()
+
+    @callback
+    def _handle_coordinator_update(self) -> None:
+        self._sync()
+        super()._handle_coordinator_update()
+
+    def _lines(self) -> list[dict[str, Any]]:
+        """Synced lines, but only if they belong to what the player is playing now."""
+        d = self.coordinator.data or {}
+        state = self.hass.states.get(self.coordinator.player)
+        if not d.get("lyrics_lines") or state is None:
+            return []
+        a = state.attributes
+        artist = (a.get("media_artist") or a.get("media_album_artist") or "").strip()
+        title = (a.get("media_title") or "").strip()
+        if (artist, title) != (d.get("media_artist"), d.get("media_title")):
+            return []
+        return d["lyrics_lines"]
+
+    @callback
+    def _sync(self) -> None:
+        """Work out the current line and set a timer for the next one."""
+        self._cancel()
+        lines = self._lines()
+        state = self.hass.states.get(self.coordinator.player)
+        if not lines or state is None or state.attributes.get("media_position") is None:
+            self._index = None
+            self._position = None
+            return
+        a = state.attributes
+        pos = float(a["media_position"])
+        playing = state.state == "playing"
+        updated = a.get("media_position_updated_at")
+        if playing and updated is not None:
+            if isinstance(updated, str):
+                updated = dt_util.parse_datetime(updated)
+            if updated is not None:
+                pos += (dt_util.utcnow() - updated).total_seconds()
+        self._position = round(pos, 1)
+        idx = bisect_right([x["time"] for x in lines], pos) - 1
+        self._index = idx if idx >= 0 else None
+        nxt = idx + 1
+        if playing and nxt < len(lines):
+            delay = max(lines[nxt]["time"] - pos, 0.05)
+            self._cancel_timer = async_call_later(self.hass, delay + 0.02, self._tick)
+
+    @callback
+    def _tick(self, _now) -> None:
+        self._cancel_timer = None
+        self._sync()
+        self.async_write_ha_state()
+
+    @property
+    def native_value(self) -> str | None:
+        lines = self._lines()
+        if self._index is None or not lines:
+            return None
+        return short(lines[self._index]["text"]) or "♪"
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any] | None:
+        lines = self._lines()
+        if not lines:
+            return None
+        i = self._index
+        at = lambda j: lines[j]["text"] if j is not None and 0 <= j < len(lines) else None  # noqa: E731
+        return {
+            "previous_line": at(i - 1) if i is not None else None,
+            "next_line": at(i + 1) if i is not None else at(0),
+            "line_index": i,
+            "line_count": len(lines),
+            "position": self._position,
+        }
