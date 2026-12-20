@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 DOMAIN = "musicinfoplus"
-VERSION = "1.4.0"
+VERSION = "1.4.1"
 
 CONF_MEDIA_PLAYER = "media_player"
 CONF_LASTFM_KEY = "lastfm_api_key"

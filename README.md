@@ -61,7 +61,7 @@ The same entities are used for everything, so one card works whatever is playing
 | Music video | – | Trailer (TMDB), or a trailer search | Trailer (TMDB), or a trailer search | The video itself |
 | Lyrics | – | – | – | – |
 
-How it tells them apart: the player's content type (`podcast`, `tvshow`, `episode`, `movie`, `video`), whether it reports a series name, and the app (YouTube). A video with a title like `Show - S02E05 - Name` is treated as a TV episode.
+How it tells them apart: the player's content type (`podcast`, `tvshow`, `episode`, `movie`, `video`), whether it reports a series name, and the app. Streaming apps (Netflix, Disney+, Prime Video, Stan, Binge, Apple TV, Max, Paramount+, ABC iview, SBS On Demand, 9Now, 7plus, 10 Play, Kayo, Plex, Infuse and others) are always treated as video, even when the player wrongly says `music`. A leading app name (`Netflix - Show`) is removed, and season and episode are read from text such as `S1:E1 “Name”`, `S02E05 - Name` or `Season 1, Episode 2: Name`. Without episode details it's looked up as a show first, then as a movie.
 
 A few things to know:
 

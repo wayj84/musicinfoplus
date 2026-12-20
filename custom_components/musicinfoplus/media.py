@@ -47,6 +47,7 @@ class MediaKey:
     season: int | None = None
     episode: int | None = None
     content_id: str = ""
+    raw_title: str = field(default="", compare=False)  # the title exactly as the player gave it
     album: str = field(default="", compare=False)
     duration: float | None = field(default=None, compare=False)
     app: str = field(default="", compare=False)
@@ -64,6 +65,68 @@ EPISODE_IN_TITLE = re.compile(
     r"(?:[\s:–—-]+(?P<title>.*))?$",
     re.I,
 )
+
+
+# Streaming video apps. Their players often report a wrong content type (even "music"),
+# so the app name decides.
+VIDEO_APPS = re.compile(
+    r"netflix|disney|prime video|amazon video|\bstan\b|binge|apple tv|^tv$|\bmax\b|hbo|paramount|hulu|"
+    r"peacock|plex|infuse|jellyfin|emby|kodi|iview|sbs|9now|7plus|10 ?play|foxtel|kayo|britbox|"
+    r"crunchyroll|tubi|mubi|shudder|acorn|vlc",
+    re.I,
+)
+
+# "S1:E1 “Name”", "S01E01 - Name", "Season 1, Episode 1: Name", "S1 E1 Name"
+EPISODE_INFO = re.compile(
+    r"^S(?:eason)?\s*(?P<s>\d{1,2})\s*[:,.]?\s*E(?:p(?:isode)?)?\.?\s*(?P<e>\d{1,3})"
+    r"\s*[:.\-–—]?\s*(?P<title>.*)$",
+    re.I,
+)
+QUOTES = "\"'“”‘’«»"
+
+
+def _strip_app(text: str, app: str) -> str:
+    """'Netflix - Show' -> 'Show'."""
+    if app and text.lower().startswith(app.lower()):
+        rest = text[len(app):]
+        m = re.match(r"^\s*[-–—:|·•]\s*", rest)
+        if m:
+            return rest[m.end():].strip()
+    return text.strip()
+
+
+def _streaming(title: str, artist: str, album: str, app: str, common: dict[str, Any]) -> MediaKey | None:
+    """Work out a show or movie from what a streaming app reports."""
+    name = _strip_app(title, app)
+    extra = _strip_app(album, app)
+    if not name or name.lower() == app.lower():
+        return None
+    for text in (extra, artist):
+        m = EPISODE_INFO.match(text or "")
+        if m:
+            return MediaKey(
+                "tv",
+                m.group("title").strip().strip(QUOTES).strip(),
+                artist,
+                name,
+                _int(m.group("s")),
+                _int(m.group("e")),
+                raw_title=title,
+                **common,
+            )
+    m = EPISODE_IN_TITLE.match(name)
+    if m:
+        return MediaKey(
+            "tv",
+            (m.group("title") or "").strip().strip(QUOTES).strip(),
+            artist,
+            m.group("series").strip(),
+            _int(m.group("s") or m.group("s2")),
+            _int(m.group("e") or m.group("e2")),
+            raw_title=title,
+            **common,
+        )
+    return MediaKey("video", name, artist, raw_title=title, **common)
 
 
 def detect(state: State | None) -> MediaKey | None:
@@ -86,6 +149,9 @@ def detect(state: State | None) -> MediaKey | None:
         if not title:
             return None
         return MediaKey("podcast", title, artist, **common)
+
+    if VIDEO_APPS.search(low_app) and not series and ctype not in ("tvshow", "episode", "season", "movie"):
+        return _streaming(title, artist, album, app, common)
 
     if series or ctype in ("tvshow", "episode", "season"):
         if not (series or title):
@@ -115,6 +181,7 @@ def detect(state: State | None) -> MediaKey | None:
                 m.group("series").strip(),
                 _int(m.group("s") or m.group("s2")),
                 _int(m.group("e") or m.group("e2")),
+                raw_title=title,
                 **common,
             )
         return MediaKey("video", title, artist, **common)
@@ -624,7 +691,8 @@ class MediaLookup:
             f"tvmaze:show:{norm(series)}",
             lambda: self._json(f"https://api.tvmaze.com/singlesearch/shows?q={quote(series)}&embed=cast"),
         )
-        if show and (found or norm(show.get("name")) == norm(series) or not key.series):
+        same = lambda a, b: bool(a and b) and (a == b or a in b or b in a)  # noqa: E731
+        if show and (found or same(norm(show.get("name")), norm(series)) or not key.series):
             found = True
             sid = show.get("id")
             imgs = await self._cache.cached(

@@ -112,6 +112,32 @@ def test_detect():
     )
 
 
+def test_detect_streaming_apps():
+    def st(**attrs):
+        return State(PLAYER, "playing", attrs)
+
+    # Netflix on an iPad, as reported over Bluetooth: wrong content type, details in title and album
+    k = detect(st(
+        media_content_type="music", app_name="Netflix", media_artist="",
+        media_title="Netflix - Garden Wars with Jo Planter",
+        media_album_name="Netflix - S1:E1 “Has This Ever Happened To You?”",
+    ))
+    assert (k.kind, k.series, k.season, k.episode, k.title) == ("tv", "Garden Wars with Jo Planter", 1, 1, "Has This Ever Happened To You?")
+    assert k.raw_title == "Netflix - Garden Wars with Jo Planter"
+    # Other ways apps write the episode
+    k = detect(st(app_name="Stan", media_title="Garden Wars", media_album_name="S02E05 - Pruning"))
+    assert (k.kind, k.season, k.episode, k.title) == ("tv", 2, 5, "Pruning")
+    k = detect(st(app_name="Disney+", media_title="Garden Wars", media_artist="Season 3, Episode 7: Roots"))
+    assert (k.kind, k.season, k.episode, k.title) == ("tv", 3, 7, "Roots")
+    # No episode info: probably a movie, so try both
+    k = detect(st(media_content_type="music", app_name="Netflix", media_title="Netflix - Seed Story"))
+    assert (k.kind, k.title) == ("video", "Seed Story")
+    # Just the app name: nothing to look up
+    assert detect(st(app_name="Netflix", media_title="Netflix")) is None
+    # Music apps are untouched
+    assert detect(st(media_content_type="music", app_name="Spotify", media_artist="A", media_title="B")).kind == "music"
+
+
 def test_clean_podcast_name():
     assert clean_podcast_name("Garden Talk (AD-FREE+BONUS EPS) — Private to Some Person") == "Garden Talk"
     assert clean_podcast_name("Garden Talk (Ad-Free) - Private to Some Person") == "Garden Talk"
@@ -203,6 +229,23 @@ async def test_movie_with_tmdb(hass: HomeAssistant, aioclient_mock: AiohttpClien
     result = await hass.config_entries.options.async_init(entry.entry_id)
     result = await hass.config_entries.options.async_configure(result["flow_id"], {"tmdb_api_key": "BADTMDB"})
     assert result["errors"] == {"tmdb_api_key": "invalid_tmdb_key"}
+
+
+async def test_netflix_episode(hass: HomeAssistant, aioclient_mock: AiohttpClientMocker):
+    mock_media_apis(aioclient_mock)
+    entry = await _setup(hass, aioclient_mock)
+    ids = _ids(hass, entry)
+    await _play(
+        hass, "", "Netflix - The Garden Show",
+        media_content_type="music", app_name="Netflix", media_album_name="Netflix - S2:E5 “Pruning”",
+    )
+    assert hass.states.get(ids["media_type"]).state == "tv"
+    assert hass.states.get(ids["artist"]).state == "The Garden Show"
+    t = hass.states.get(ids["track_info"])
+    assert (t.state, t.attributes["season"], t.attributes["episode"]) == ("Pruning", 2, 5)
+    assert t.attributes["description"] == "How to prune."
+    # the card matches the sensor to the player by the player's own title
+    assert hass.states.get(ids["artist"]).attributes["media_title"] == "Netflix - The Garden Show"
 
 
 async def test_youtube_without_key(hass: HomeAssistant, aioclient_mock: AiohttpClientMocker):
