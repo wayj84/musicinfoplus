@@ -19,6 +19,7 @@ from .const import (
     CONF_CLEAR_WHEN_IDLE,
     CONF_LASTFM_KEY,
     CONF_LYRICS,
+    CONF_TMDB_KEY,
     CONF_YOUTUBE_KEY,
     CONF_MEDIA_PLAYER,
     DEBOUNCE_SECONDS,
@@ -27,20 +28,14 @@ from .const import (
     VERSION,
 )
 from .lookup import MusicLookup, SharedCache
+from .media import MediaKey, MediaLookup, blank, detect
 
 _LOGGER = logging.getLogger(__name__)
 
 
-def playing_key(state: State | None) -> tuple[str, str] | None:
-    """(artist, title) if the player is playing something with an artist, else None."""
-    if state is None or state.state in IDLE_STATES:
-        return None
-    attrs = state.attributes
-    artist = (attrs.get("media_artist") or attrs.get("media_album_artist") or "").strip()
-    title = (attrs.get("media_title") or "").strip()
-    if not artist:
-        return None
-    return artist, title
+def playing_key(state: State | None) -> MediaKey | None:
+    """What the player is playing, or None if there's nothing to look up."""
+    return detect(state)
 
 
 class MusicInfoCoordinator(DataUpdateCoordinator[dict[str, Any] | None]):
@@ -60,9 +55,10 @@ class MusicInfoCoordinator(DataUpdateCoordinator[dict[str, Any] | None]):
             entry.options.get(CONF_AUDIODB_KEY),
             entry.options.get(CONF_YOUTUBE_KEY),
         )
-        self._latest: tuple[str, str] | None = None  # last track the player reported
-        self._scheduled: tuple[str, str] | None = None  # track the pending lookup is for
-        self._shown: tuple[str, str] | None = None  # track the entities currently show
+        self.media = MediaLookup(self.lookup, entry.options.get(CONF_TMDB_KEY), hass.config.country)
+        self._latest: MediaKey | None = None  # last thing the player reported
+        self._scheduled: MediaKey | None = None  # what the pending lookup is for
+        self._shown: MediaKey | None = None  # what the entities currently show
         self._cancel_timer: Callable[[], None] | None = None
         self.data = None
 
@@ -103,7 +99,7 @@ class MusicInfoCoordinator(DataUpdateCoordinator[dict[str, Any] | None]):
             return  # already showing this track
         if key == self._scheduled and self._cancel_timer is not None:
             return  # already waiting to look this one up
-        _LOGGER.debug("%s: new track %s - %s", self.player, *key)
+        _LOGGER.debug("%s: now playing %s", self.player, key)
         self._cancel()
         self._scheduled = key
         self._cancel_timer = async_call_later(self.hass, DEBOUNCE_SECONDS, self._async_run)
@@ -119,21 +115,18 @@ class MusicInfoCoordinator(DataUpdateCoordinator[dict[str, Any] | None]):
         key = self._scheduled
         if key is None:
             return
-        artist, title = key
         started = time.monotonic()
-        attrs = (self.hass.states.get(self.player) or State(self.player, "unknown")).attributes
-        album = attrs.get("media_album_name")
-        duration = attrs.get("media_duration")
 
         @callback
         def publish(info: dict[str, Any], final: bool) -> None:
             if key != self._latest:
-                _LOGGER.debug("%s: dropped result for %s - %s, track changed", self.player, *key)
+                _LOGGER.debug("%s: dropped result for %s, it changed", self.player, key.title)
                 return
-            info.update(
+            data = {**blank(info.get("media_kind") or key.kind), **info}
+            data.update(
                 {
-                    "media_artist": artist,
-                    "media_title": title,
+                    "media_artist": key.artist,
+                    "media_title": key.title,
                     "source_entity": self.player,
                     "musicinfoplus_version": VERSION,
                     "complete": final,
@@ -141,22 +134,25 @@ class MusicInfoCoordinator(DataUpdateCoordinator[dict[str, Any] | None]):
             )
             self._shown = key
             _LOGGER.debug(
-                "%s: %s info for %s - %s after %.1fs",
-                self.player, "full" if final else "first", artist, title, time.monotonic() - started,
+                "%s: %s %s info for %s after %.1fs",
+                self.player, "full" if final else "first", data["media_kind"], key.title, time.monotonic() - started,
             )
-            self.async_set_updated_data(info)
+            self.async_set_updated_data(data)
 
+        partial = lambda p: publish(p, False)  # noqa: E731
+        music_kwargs = {
+            "album": key.album or None,
+            "duration": key.duration,
+            "with_lyrics": self.with_lyrics,
+        }
         try:
-            info = await self.lookup.lookup(
-                artist,
-                title,
-                lambda partial: publish(partial, False),
-                album=album,
-                duration=duration if isinstance(duration, (int, float)) else None,
-                with_lyrics=self.with_lyrics,
-            )
+            if key.kind == "music":
+                info = await self.lookup.lookup(key.artist, key.title, partial, **music_kwargs)
+                info["media_kind"] = "music"
+            else:
+                info = await self.media.lookup(key, partial, **music_kwargs)
         except Exception:  # noqa: BLE001 - never let a bad lookup kill the listener
-            _LOGGER.exception("MusicInfoPlus lookup failed for %s - %s", artist, title)
+            _LOGGER.exception("MusicInfoPlus lookup failed for %s", key)
             return
         publish(info, True)
 

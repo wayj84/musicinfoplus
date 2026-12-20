@@ -17,6 +17,7 @@ from homeassistant.util import dt as dt_util
 
 from .coordinator import MusicInfoCoordinator
 from .entity import MusicInfoEntity
+from .media import KINDS
 
 MAX_STATE = 255  # Home Assistant's limit for a state
 
@@ -48,7 +49,9 @@ BIG = frozenset(
 )
 
 
-def lyrics_state(d: dict[str, Any]) -> str:
+def lyrics_state(d: dict[str, Any]) -> str | None:
+    if d.get("media_kind", "music") != "music":
+        return None
     if d.get("lyrics_instrumental"):
         return "instrumental"
     if d.get("lyrics_lines"):
@@ -65,6 +68,13 @@ class MusicInfoSensorDescription(SensorEntityDescription):
 
 
 SENSORS: tuple[MusicInfoSensorDescription, ...] = (
+    MusicInfoSensorDescription(
+        key="media_type",
+        icon="mdi:multimedia",
+        device_class=SensorDeviceClass.ENUM,
+        options=KINDS,
+        value_fn=lambda d: d.get("media_kind") or "music",
+    ),
     MusicInfoSensorDescription(
         key="artist",
         icon="mdi:account-music",
@@ -107,6 +117,14 @@ SENSORS: tuple[MusicInfoSensorDescription, ...] = (
             "listeners": d.get("track_listeners") or None,
             "playcount": d.get("track_playcount") or None,
             "url": d.get("track_lastfm_url") or None,
+            "media_kind": d.get("media_kind") or "music",
+            "season": d.get("season"),
+            "episode": d.get("episode"),
+            "air_date": d.get("air_date") or None,
+            "runtime": d.get("runtime"),
+            "rating": d.get("rating"),
+            "tagline": d.get("tagline") or None,
+            "views": d.get("views"),
         },
     ),
     MusicInfoSensorDescription(
@@ -160,6 +178,13 @@ SENSORS: tuple[MusicInfoSensorDescription, ...] = (
             "wikipedia_url": d.get("wikipedia_url") or None,
             "lastfm_url": d.get("lastfm_url") or None,
             "listeners": d.get("listeners") or None,
+            "cast": d.get("cast") or None,
+            "director": d.get("director") or None,
+            "imdb_url": d.get("imdb_url") or None,
+            "tmdb_url": d.get("tmdb_url") or None,
+            "tvmaze_url": d.get("tvmaze_url") or None,
+            "apple_podcasts_url": d.get("apple_podcasts_url") or None,
+            "feed_url": d.get("feed_url") or None,
         },
     ),
 )

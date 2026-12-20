@@ -267,9 +267,9 @@ class MusicLookup:
         self._adb_key = (audiodb_key or "").strip() or DEFAULT_AUDIODB_KEY
         self._yt_key = (youtube_key or "").strip()
 
-    async def _json(self, url: str) -> Any:
+    async def _json(self, url: str, headers: dict[str, str] | None = None) -> Any:
         async with self._session.get(
-            url, timeout=TIMEOUT, headers={"User-Agent": USER_AGENT, "Accept": "application/json"}
+            url, timeout=TIMEOUT, headers={"User-Agent": USER_AGENT, "Accept": "application/json", **(headers or {})}
         ) as resp:
             if resp.status == 404:
                 return None
@@ -278,6 +278,15 @@ class MusicLookup:
             if not text.strip():
                 return None
             return json.loads(text)
+
+    async def _text_head(self, url: str, max_bytes: int = 300_000) -> str:
+        """The first part of a text document (podcast feeds can be many MB)."""
+        async with self._session.get(url, timeout=TIMEOUT, headers={"User-Agent": USER_AGENT}) as resp:
+            if resp.status == 404:
+                return ""
+            resp.raise_for_status()
+            data = await resp.content.read(max_bytes)
+            return data.decode(getattr(resp, "charset", None) or "utf-8", errors="replace")
 
     # ---------------- TheAudioDB ----------------
 

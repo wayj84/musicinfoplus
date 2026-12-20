@@ -3,28 +3,31 @@
     "step": {
       "user": {
         "title": "Add MusicInfoPlus",
-        "description": "Choose a media player. MusicInfoPlus will look up the artist and track whenever it starts playing something new.",
+        "description": "Choose a media player. MusicInfoPlus will look up whatever it plays: music, podcasts, TV, movies and YouTube.",
         "data": {
           "media_player": "Media player",
           "lastfm_api_key": "Last.fm API key (optional)",
           "audiodb_api_key": "TheAudioDB API key",
           "clear_when_idle": "Clear info when nothing is playing",
           "lyrics": "Look up lyrics",
-          "youtube_api_key": "YouTube API key (optional)"
+          "youtube_api_key": "YouTube API key (optional)",
+          "tmdb_api_key": "TMDB API key (optional)"
         },
         "data_description": {
           "lastfm_api_key": "Adds similar artists, track tags and better coverage. Free from last.fm/api/account/create.",
           "audiodb_api_key": "Leave as 123 to use the free shared key.",
           "clear_when_idle": "If off, the last artist's info stays until the next track plays.",
           "lyrics": "Adds a lyrics entity and a current-line entity that follows the song (from LRCLIB, free).",
-          "youtube_api_key": "Finds the music video on YouTube when TheAudioDB doesn't have it. Free from Google Cloud Console (YouTube Data API v3)."
+          "youtube_api_key": "Finds the music video on YouTube when TheAudioDB doesn't have it. Free from Google Cloud Console (YouTube Data API v3).",
+          "tmdb_api_key": "For movies and better TV info: posters, backdrops, logos, cast and trailers. Free from themoviedb.org (API key or read access token)."
         }
       }
     },
     "error": {
       "invalid_lastfm_key": "Last.fm didn't accept that API key.",
-      "cannot_connect": "Couldn't reach Last.fm or YouTube to check the key. Try again.",
-      "invalid_youtube_key": "YouTube didn't accept that API key."
+      "cannot_connect": "Couldn't reach Last.fm, YouTube or TMDB to check the key. Try again.",
+      "invalid_youtube_key": "YouTube didn't accept that API key.",
+      "invalid_tmdb_key": "TMDB didn't accept that API key."
     },
     "abort": {
       "already_configured": "This media player is already set up."
@@ -39,21 +42,24 @@
           "audiodb_api_key": "TheAudioDB API key",
           "clear_when_idle": "Clear info when nothing is playing",
           "lyrics": "Look up lyrics",
-          "youtube_api_key": "YouTube API key (optional)"
+          "youtube_api_key": "YouTube API key (optional)",
+          "tmdb_api_key": "TMDB API key (optional)"
         },
         "data_description": {
           "lastfm_api_key": "Adds similar artists, track tags and better coverage. Free from last.fm/api/account/create.",
           "audiodb_api_key": "Leave as 123 to use the free shared key.",
           "clear_when_idle": "If off, the last artist's info stays until the next track plays.",
           "lyrics": "Adds a lyrics entity and a current-line entity that follows the song (from LRCLIB, free).",
-          "youtube_api_key": "Finds the music video on YouTube when TheAudioDB doesn't have it. Free from Google Cloud Console (YouTube Data API v3)."
+          "youtube_api_key": "Finds the music video on YouTube when TheAudioDB doesn't have it. Free from Google Cloud Console (YouTube Data API v3).",
+          "tmdb_api_key": "For movies and better TV info: posters, backdrops, logos, cast and trailers. Free from themoviedb.org (API key or read access token)."
         }
       }
     },
     "error": {
       "invalid_lastfm_key": "Last.fm didn't accept that API key.",
-      "cannot_connect": "Couldn't reach Last.fm or YouTube to check the key. Try again.",
-      "invalid_youtube_key": "YouTube didn't accept that API key."
+      "cannot_connect": "Couldn't reach Last.fm, YouTube or TMDB to check the key. Try again.",
+      "invalid_youtube_key": "YouTube didn't accept that API key.",
+      "invalid_tmdb_key": "TMDB didn't accept that API key."
     }
   },
   "entity": {
@@ -90,6 +96,17 @@
       },
       "music_video": {
         "name": "Music video"
+      },
+      "media_type": {
+        "name": "Media type",
+        "state": {
+          "music": "Music",
+          "podcast": "Podcast",
+          "tv": "TV show",
+          "movie": "Movie",
+          "youtube": "YouTube",
+          "video": "Video"
+        }
       }
     },
     "image": {

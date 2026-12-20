@@ -106,19 +106,7 @@ def mock_apis(aioclient_mock: AiohttpClientMocker) -> None:
     aioclient_mock.get(re.compile(r"lrclib\.net/api/get"), status=404, json={"statusCode": 404})
 
 
-FETCHED: list[str] = []
-
-
-@pytest.fixture(autouse=True)
-def fake_image_download():
-    FETCHED.clear()
-
-    async def fake_fetch(self, url):
-        FETCHED.append(url)
-        return httpx.Response(200, content=b"\xff\xd8\xffJPEGDATA", headers={"content-type": "image/jpeg"})
-
-    with patch("custom_components.musicinfoplus.image.MusicInfoImage._fetch_url", fake_fetch):
-        yield
+from .conftest import FETCHED
 
 
 def test_name_cleanup():
@@ -159,7 +147,7 @@ async def test_full_flow(hass: HomeAssistant, aioclient_mock: AiohttpClientMocke
     ent_reg = er.async_get(hass)
     ids = {e.translation_key: e.entity_id for e in er.async_entries_for_config_entry(ent_reg, entry.entry_id)}
     print(ids)
-    assert len(ids) == 17
+    assert len(ids) == 18
 
     # Nothing playing yet
     assert hass.states.get(ids["artist"]).state == "unknown"

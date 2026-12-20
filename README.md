@@ -1,6 +1,12 @@
 # MusicInfoPlus
 
-A lightweight Home Assistant integration that watches a `media_player`, takes the artist and track it's playing, and looks up more about them: genres, mood, artist bio, photos, logo, where they're from, similar artists, lyrics, the music video and more.
+A lightweight Home Assistant integration that watches a `media_player` and looks up more about whatever it's playing.
+
+- **Music**: genres, mood, artist bio, photos, logo, where they're from, similar artists, lyrics and the music video
+- **Podcasts**: the show's cover, description, publisher and genres, plus the episode's description, date and length
+- **TV shows**: poster, backdrop, show and episode descriptions, network, cast, rating and trailer
+- **Movies**: poster, backdrop, logo, overview, tagline, director, cast, runtime, rating and trailer
+- **YouTube**: the video's title, channel, description and thumbnail
 
 Everything it finds is available as **ordinary sensors and image entities**, so any card, template or automation can use it. It also includes its own dashboard card that shows it all together.
 
@@ -12,6 +18,7 @@ For each media player you add, one device with these entities (names below assum
 
 | Entity | State | Useful attributes |
 |---|---|---|
+| `sensor.musicinfoplus_spotify_media_type` | `music`, `podcast`, `tv`, `movie`, `youtube` or `video` | Use it in conditional cards to show different things for each |
 | `sensor.musicinfoplus_spotify_artist` | Artist name | **Everything** below in one place, so a single entity can drive a whole card |
 | `sensor.musicinfoplus_spotify_genre` | Main genre, e.g. `Pop Rock` | `genres`, `track_genres`, `all_genres`, `mood` |
 | `sensor.musicinfoplus_spotify_artist_bio` | First 255 characters of the bio | `text` (full bio), `summary` (about 600 characters), `source`, `url` |
@@ -35,6 +42,39 @@ For each media player you add, one device with these entities (names below assum
 Each image entity also has a `url` attribute with the original web address, for cards that want a plain link instead of an entity.
 
 The info stays on the last artist while the player is paused or idle, unless you turn on **Clear info when nothing is playing**.
+
+## Podcasts, TV, movies and YouTube
+
+The same entities are used for everything, so one card works whatever is playing. The entity names come from music, but here's what each holds for the other kinds:
+
+| Entity | Podcast | TV show | Movie | YouTube |
+|---|---|---|---|---|
+| Artist | Podcast name | Show name | Movie title | Channel |
+| Track info | Episode (date, length) | Episode (season, number, air date) | Movie (runtime, rating) | Video (date, views) |
+| Artist bio | About the podcast | About the show | Overview | About the channel |
+| Genre | Podcast categories | Genres | Genres | Video tags |
+| Artist origin | Publisher, country | Network, country, cast, IMDb | Studio, country, director, cast, IMDb | Channel link |
+| Similar artists | – | Recommendations (TMDB) | Recommendations (TMDB) | – |
+| Artist photo | Podcast cover | Poster | Poster | Channel picture (with YouTube key) or thumbnail |
+| Artist fanart | Episode artwork | Backdrop | Backdrop | Video thumbnail |
+| Artist logo | – | Show logo (TMDB) | Movie logo (TMDB) | – |
+| Music video | – | Trailer (TMDB), or a trailer search | Trailer (TMDB), or a trailer search | The video itself |
+| Lyrics | – | – | – | – |
+
+How it tells them apart: the player's content type (`podcast`, `tvshow`, `episode`, `movie`, `video`), whether it reports a series name, and the app (YouTube). A video with a title like `Show - S02E05 - Name` is treated as a TV episode.
+
+A few things to know:
+
+- **It can only look up what the player reports.** Kodi, Plex, Jellyfin, Emby and the Apple TV integration usually report the show, season, episode or movie title. Many Chromecast and Google TV apps (YouTube and Netflix included) only report the app name, with no title, so there's nothing to look up.
+- **Private podcast feeds** (ad-free, bonus or subscriber feeds) often add text such as `(AD-FREE)` or `— Private to …` to the show name. This is removed before searching and never sent anywhere.
+- **Some players keep reporting `podcast`** after switching to music. If no podcast by that name exists, MusicInfoPlus looks it up as music instead.
+- **Movies need a TMDB key** for full details. Without one, a movie gets its Wikipedia summary and picture. TV works without any key (via TVmaze), but a TMDB key adds logos, backdrops, trailers and recommendations.
+
+### Getting a TMDB key (optional, free)
+
+1. Sign up at <https://www.themoviedb.org/signup>
+2. Go to **Settings → API**, request an API key for personal use
+3. Copy either the **API Key** or the **API Read Access Token** (both work) into MusicInfoPlus's options
 
 ## Using it in other cards
 
@@ -135,6 +175,7 @@ Copy `custom_components/musicinfoplus` into your `config/custom_components` fold
 |---|---|
 | Last.fm API key | Optional. Adds similar artists, track tags, listener counts and better coverage of lesser-known artists. Get one free at <https://www.last.fm/api/account/create>. You only need the **API key**, not the shared secret. |
 | TheAudioDB API key | Leave as `123` for the free shared key, or use your own Patreon key for higher limits. |
+| TMDB API key | Optional. For movies and better TV info. See [Getting a TMDB key](#getting-a-tmdb-key-optional-free). |
 | YouTube API key | Optional. Finds the music video on YouTube when TheAudioDB doesn't have it. See [Music videos](#music-videos). |
 | Look up lyrics | Adds the lyrics and lyrics line entities. Turn off if you don't want them. |
 | Clear info when nothing is playing | Empties the sensors when the player stops, instead of keeping the last artist. |
@@ -150,7 +191,12 @@ Change these later from the integration's **Configure** button.
 | [Wikipedia](https://wikipedia.org) | No | Bio and photo when TheAudioDB has none |
 | [Last.fm](https://www.last.fm/api) | Optional, free | Track tags, similar artists, listener counts, bio fallback |
 | [LRCLIB](https://lrclib.net) | No | Lyrics, including time-synced lyrics |
-| [YouTube](https://developers.google.com/youtube/v3) | Optional, free | Music video when TheAudioDB doesn't have one |
+| [YouTube](https://developers.google.com/youtube/v3) | Optional, free | Music videos; channel pictures and video details for YouTube |
+| YouTube oEmbed | No | Title and channel of a YouTube video, when the player reports its ID |
+| [Apple Podcasts search](https://performance-partners.apple.com/search-api) | No | Podcasts and episodes |
+| The podcast's own feed | No | Podcast and episode descriptions |
+| [TVmaze](https://www.tvmaze.com/api) | No | TV shows, episodes, posters, backgrounds and cast |
+| [TMDB](https://www.themoviedb.org) | Optional, free | Movies; posters, backdrops, logos, trailers and recommendations for TV |
 
 MusicBrainz and Wikipedia are only asked when TheAudioDB and Last.fm leave gaps. Results are cached for 7 days and kept across restarts, so each artist is looked up about once a week no matter how many devices show it. Lookups wait 1 second after a track change, so skipping through a playlist doesn't use up the free limits.
 
@@ -190,6 +236,10 @@ Streaming services often add things the music databases don't know about, so nam
 ## Actions
 
 `musicinfoplus.refresh` looks up the current tracks again. Set `clear_cache: true` to forget everything and fetch fresh info.
+
+## Credits
+
+TV and movie information and images come from [TMDB](https://www.themoviedb.org) and [TVmaze](https://www.tvmaze.com). This product uses the TMDB API but is not endorsed or certified by TMDB.
 
 ## License
 

@@ -12,7 +12,7 @@
  * https://github.com/wayj84/musicinfoplus
  */
 
-const MIP_VERSION = "1.3.0";
+const MIP_VERSION = "1.4.0";
 const CACHE_PREFIX = "musicinfoplus:v1:";
 const CACHE_TTL = 7 * 24 * 60 * 60 * 1000; // 7 days
 const MISS_TTL = 6 * 60 * 60 * 1000; // retry "not found" after 6 hours
@@ -437,6 +437,18 @@ async function lookup(artistRaw, titleRaw, cfg) {
   };
 }
 
+/** Wording that changes with the kind of media. */
+const LABELS = {
+  music: { about: "About this track", similar: "Similar artists", formed: "Formed", label: "Label", listeners: "Listeners" },
+  podcast: { about: "About this episode", similar: "Similar", formed: "Started", label: "Publisher", listeners: "Listeners" },
+  tv: { about: "About this episode", similar: "You might also like", formed: "Premiered", label: "Network", listeners: "Viewers" },
+  movie: { about: "Tagline", similar: "You might also like", formed: "Released", label: "Studio", listeners: "Viewers" },
+  youtube: { about: "About this video", similar: "Similar", formed: "Published", label: "Channel", listeners: "Subscribers" },
+  video: { about: "About this", similar: "You might also like", formed: "Released", label: "Studio", listeners: "Viewers" },
+};
+
+const fmtRuntime = (m) => (m ? (m >= 60 ? `${Math.floor(m / 60)}h ${m % 60}m` : `${m} min`) : "");
+
 /** Turn the integration's artist sensor attributes into the card's info shape. */
 function infoFromAttributes(a) {
   const list = (x) => (Array.isArray(x) ? x : []);
@@ -459,8 +471,22 @@ function infoFromAttributes(a) {
       listeners: a.listeners || 0,
       lastfmUrl: safeUrl(a.lastfm_url),
       wikiUrl: safeUrl(a.wikipedia_url),
+      imdbUrl: safeUrl(a.imdb_url),
+      tmdbUrl: safeUrl(a.tmdb_url),
+      tvmazeUrl: safeUrl(a.tvmaze_url),
+      podcastUrl: safeUrl(a.apple_podcasts_url),
+      videoUrl: safeUrl(a.music_video_url),
     },
+    kind: a.media_kind || "music",
     track: {
+      season: a.season ?? null,
+      episode: a.episode ?? null,
+      airDate: a.air_date || "",
+      runtime: a.runtime || null,
+      rating: a.rating || null,
+      views: a.views || null,
+      cast: list(a.cast),
+      director: a.director || "",
       title: a.track || "",
       genres: list(a.track_genres),
       mood: a.track_mood || "",
@@ -527,11 +553,11 @@ class MusicInfoPlusCard extends HTMLElement {
     const title = a.media_title || "";
     const active = st && !["off", "idle", "standby", "unavailable", "unknown"].includes(st.state) && (artist || title);
 
-    const lookupKey = active && artist ? `${artist.trim()}|${title.trim()}` : null;
-
     // If the MusicInfoPlus integration is set up for this player, use its
-    // sensor instead of looking things up in the browser.
+    // sensor instead of looking things up in the browser. Only the integration
+    // handles podcasts, TV, movies and YouTube; in the browser it's music only.
     const sensor = this._findSensor(hass);
+    const lookupKey = active && (artist || (sensor && title)) ? `${artist.trim()}|${title.trim()}` : null;
     const sa = sensor?.attributes;
     const sensorKey = sa ? `${sa.media_artist}|${sa.media_title}` : null;
     const viewKey = [st?.state, artist, title, a.media_album_name, a.entity_picture, sensor?.last_updated].join("|");
@@ -683,10 +709,23 @@ class MusicInfoPlusCard extends HTMLElement {
     const info = this._info;
     const ar = info?.artist;
     const tr = info?.track;
+    const kind = info?.kind || "music";
+    const L = LABELS[kind] || LABELS.music;
     const albumArt = safeUrl(a.entity_picture);
     const bg = ar?.background || albumArt;
     const photo = (c.show_photo && (ar?.photo || albumArt)) || "";
-    const album = a.media_album_name || tr?.album || "";
+    let heroTitle = title;
+    let heroSub = artist;
+    let album = a.media_album_name || tr?.album || "";
+    if (info && kind !== "music") {
+      heroTitle = tr.title || title || ar.name;
+      heroSub = ar.name && ar.name !== heroTitle ? ar.name : "";
+      const se =
+        tr.season != null && tr.episode != null
+          ? `S${String(tr.season).padStart(2, "0")}E${String(tr.episode).padStart(2, "0")}`
+          : tr.season != null ? `Season ${tr.season}` : "";
+      album = [se, tr.airDate, fmtRuntime(tr.runtime)].filter(Boolean).join(" · ");
+    }
 
     const chips = (list, cls = "") =>
       list.map((g) => `<span class="chip ${cls}">${esc(g)}</span>`).join("");
@@ -694,7 +733,7 @@ class MusicInfoPlusCard extends HTMLElement {
     let body = "";
 
     if (this._loading && !info) {
-      body += `<div class="loading"><ha-icon icon="mdi:loading" class="spin"></ha-icon> Looking up ${esc(artist)}…</div>`;
+      body += `<div class="loading"><ha-icon icon="mdi:loading" class="spin"></ha-icon> Looking up ${esc(artist || title)}…</div>`;
     }
 
     if (info) {
@@ -709,14 +748,17 @@ class MusicInfoPlusCard extends HTMLElement {
       }
 
       // Track info
-      if (c.show_track_info && (tr.description || tr.listeners || tr.theme)) {
-        body += `<div class="section"><div class="label">About this track</div>`;
+      const meta = [
+        tr.theme && `Theme: ${esc(tr.theme)}`,
+        tr.rating && `★ ${esc(tr.rating)}`,
+        tr.director && `Directed by ${esc(tr.director)}`,
+        tr.views && `${fmtNum(tr.views)} views`,
+        tr.listeners && `${fmtNum(tr.listeners)} listeners`,
+        tr.playcount && `${fmtNum(tr.playcount)} plays`,
+      ].filter(Boolean);
+      if (c.show_track_info && (tr.description || meta.length)) {
+        body += `<div class="section"><div class="label">${L.about}</div>`;
         if (tr.description) body += `<p class="text small">${esc(tr.description)}</p>`;
-        const meta = [
-          tr.theme && `Theme: ${esc(tr.theme)}`,
-          tr.listeners && `${fmtNum(tr.listeners)} listeners`,
-          tr.playcount && `${fmtNum(tr.playcount)} plays`,
-        ].filter(Boolean);
         if (meta.length) body += `<div class="meta">${meta.join(" · ")}</div>`;
         body += `</div>`;
       }
@@ -745,15 +787,21 @@ class MusicInfoPlusCard extends HTMLElement {
       // Details
       if (c.show_details) {
         const rows = [
-          ["Formed", ar.formed ? `${esc(ar.formed)}${ar.ended && ar.ended !== "yes" ? ` – ${esc(ar.ended)}` : ar.ended ? " (disbanded)" : ""}` : ""],
+          [L.formed, ar.formed ? `${esc(ar.formed)}${ar.ended && ar.ended !== "yes" ? ` – ${esc(ar.ended)}` : ar.ended ? " (disbanded)" : ""}` : ""],
           ["From", esc(ar.country)],
-          ["Label", esc(ar.label)],
-          ["Listeners", ar.listeners ? fmtNum(ar.listeners) : ""],
+          [L.label, esc(ar.label)],
+          [L.listeners, ar.listeners ? fmtNum(ar.listeners) : ""],
+          ["Starring", esc((tr.cast || []).slice(0, 4).join(", "))],
         ].filter(([, v]) => v);
         const links = [
           ar.website && `<a href="${esc(ar.website)}" target="_blank" rel="noopener"><ha-icon icon="mdi:web"></ha-icon>Website</a>`,
           ar.wikiUrl && `<a href="${esc(ar.wikiUrl)}" target="_blank" rel="noopener"><ha-icon icon="mdi:wikipedia"></ha-icon>Wikipedia</a>`,
           ar.lastfmUrl && `<a href="${esc(ar.lastfmUrl)}" target="_blank" rel="noopener"><ha-icon icon="mdi:lastpass"></ha-icon>Last.fm</a>`,
+          ar.imdbUrl && `<a href="${esc(ar.imdbUrl)}" target="_blank" rel="noopener"><ha-icon icon="mdi:movie-open"></ha-icon>IMDb</a>`,
+          ar.tmdbUrl && `<a href="${esc(ar.tmdbUrl)}" target="_blank" rel="noopener"><ha-icon icon="mdi:filmstrip"></ha-icon>TMDB</a>`,
+          ar.tvmazeUrl && `<a href="${esc(ar.tvmazeUrl)}" target="_blank" rel="noopener"><ha-icon icon="mdi:television-classic"></ha-icon>TVmaze</a>`,
+          ar.podcastUrl && `<a href="${esc(ar.podcastUrl)}" target="_blank" rel="noopener"><ha-icon icon="mdi:podcast"></ha-icon>Apple Podcasts</a>`,
+          ar.videoUrl && kind !== "music" && `<a href="${esc(ar.videoUrl)}" target="_blank" rel="noopener"><ha-icon icon="mdi:youtube"></ha-icon>${kind === "youtube" ? "YouTube" : "Trailer"}</a>`,
         ].filter(Boolean);
         if (rows.length || links.length) {
           body += `<div class="section"><div class="details">${rows
@@ -764,7 +812,7 @@ class MusicInfoPlusCard extends HTMLElement {
 
       // Similar artists
       if (c.show_similar && ar.similar.length) {
-        body += `<div class="section"><div class="label">Similar artists</div><div class="chips">${ar.similar
+        body += `<div class="section"><div class="label">${L.similar}</div><div class="chips">${ar.similar
           .map((s) =>
             safeUrl(s.url)
               ? `<a class="chip similar" href="${esc(safeUrl(s.url))}" target="_blank" rel="noopener">${esc(s.name)}</a>`
@@ -784,11 +832,11 @@ class MusicInfoPlusCard extends HTMLElement {
     this.shadowRoot.innerHTML = `${STYLE}<ha-card>
       <div class="hero" ${bg ? `style="--bg:url('${esc(bg).replace(/'/g, "%27")}')"` : ""}>
         <div class="hero-inner">
-          ${photo ? `<img class="photo" src="${esc(photo)}" alt="${esc(ar?.name || artist)}">` : ""}
+          ${photo ? `<img class="photo ${kind === "tv" || kind === "movie" || kind === "video" ? "poster" : kind === "music" ? "" : "square"}" src="${esc(photo)}" alt="${esc(ar?.name || artist)}">` : ""}
           <div class="titles">
             ${ar?.logo ? `<img class="logo" src="${esc(ar.logo)}" alt="${esc(ar.name)}">` : ""}
-            <div class="track">${esc(title)}</div>
-            <div class="artist">${esc(artist)}</div>
+            <div class="track">${esc(heroTitle)}</div>
+            ${heroSub ? `<div class="artist">${esc(heroSub)}</div>` : ""}
             ${album ? `<div class="album">${esc(album)}</div>` : ""}
           </div>
           ${albumArt && photo !== albumArt ? `<img class="art" src="${esc(albumArt)}" alt="Album art">` : ""}
@@ -827,6 +875,8 @@ const STYLE = `<style>
     padding: 56px 16px 16px; color:#fff; }
   .photo { width:96px; height:96px; border-radius:50%; object-fit:cover; flex:none;
     box-shadow:0 2px 12px rgba(0,0,0,.5); border:2px solid rgba(255,255,255,.8); background:#222; }
+  .photo.square { border-radius:10px; }
+  .photo.poster { border-radius:6px; width:84px; height:124px; }
   .art { width:64px; height:64px; border-radius:6px; object-fit:cover; flex:none; margin-left:auto;
     box-shadow:0 2px 8px rgba(0,0,0,.5); }
   .titles { min-width:0; flex:1; }
