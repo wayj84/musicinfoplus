@@ -127,6 +127,7 @@ class MusicInfoCoordinator(DataUpdateCoordinator[dict[str, Any] | None]):
                 {
                     "media_artist": key.artist,
                     "media_title": key.raw_title or key.title,
+                    "app": key.app,
                     "source_entity": self.player,
                     "musicinfoplus_version": VERSION,
                     "complete": final,

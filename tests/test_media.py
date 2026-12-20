@@ -52,6 +52,12 @@ def mock_media_apis(aioclient_mock: AiohttpClientMocker) -> None:
     )
     aioclient_mock.get(re.compile(r"api\.tvmaze\.com/singlesearch"), status=404, json={})
     aioclient_mock.get(
+        "https://api.tvmaze.com/shows/42/episodes",
+        json=[{"name": "Seeds", "season": 2, "number": 4},
+              {"name": "Pruning", "summary": "<p>How to prune.</p>", "airdate": "2026-11-01", "season": 2, "number": 5}],
+    )
+    aioclient_mock.get(re.compile(r"wikipedia\.org/w/api\.php"), json={"query": {"search": []}})
+    aioclient_mock.get(
         "https://api.tvmaze.com/shows/42/images",
         json=[{"type": "background", "resolutions": {"original": {"url": "https://static.tvmaze.com/bg.jpg"}}}],
     )
@@ -134,8 +140,34 @@ def test_detect_streaming_apps():
     assert (k.kind, k.title) == ("video", "Seed Story")
     # Just the app name: nothing to look up
     assert detect(st(app_name="Netflix", media_title="Netflix")) is None
-    # Music apps are untouched
+    # Android TV reports package names, usually with no title at all
+    assert detect(st(app_name="com.netflix.ninja")) is None
+    k = detect(st(app_name="com.disney.disneyplus", media_title="Garden Wars", media_album_name="S1:E2 Seeds"))
+    assert (k.kind, k.app, k.series, k.season, k.episode, k.title) == ("tv", "Disney+", "Garden Wars", 1, 2, "Seeds")
+    assert detect(st(app_name="au.com.stan.and", media_title="Garden Wars")).app == "Stan"
+    assert detect(st(app_name="au.com.streamotion.ares.tv", media_title="Garden Wars")).app == "Binge"
+    # App name stuck on the end of the title; "1x05" numbering
+    k = detect(st(app_name="Prime Video", media_title="Seed Story | Prime Video"))
+    assert (k.kind, k.title) == ("video", "Seed Story")
+    k = detect(st(app_name="SBS On Demand", media_title="Garden Wars 2x05 Pruning"))
+    assert (k.kind, k.series, k.season, k.episode, k.title) == ("tv", "Garden Wars", 2, 5, "Pruning")
+    # Episode name as the title, show as the artist, numbers in the album
+    k = detect(st(app_name="Apple TV", media_title="Pruning", media_artist="The Garden Show", media_album_name="S2 E5"))
+    assert (k.kind, k.series, k.alt_series, k.season, k.episode) == ("tv", "Pruning", "The Garden Show", 2, 5)
+    # Episode name as the title, show as the artist, no numbers: a guess, checked by the lookup
+    k = detect(st(app_name="ABC iview", media_title="Pruning", media_artist="The Garden Show"))
+    assert (k.kind, k.series, k.title, k.guessed) == ("tv", "The Garden Show", "Pruning", True)
+    # Music apps are untouched, including ones whose names look like video apps
     assert detect(st(media_content_type="music", app_name="Spotify", media_artist="A", media_title="B")).kind == "music"
+    assert detect(st(media_content_type="music", app_name="YouTube Music", media_artist="A", media_title="B")).kind == "music"
+    assert detect(st(media_content_type="music", app_name="Plexamp", media_artist="A", media_title="B")).kind == "music"
+    # Podcast apps that say "music"
+    k = detect(st(media_content_type="music", app_name="Pocket Casts", media_artist="Garden Talk", media_title="Ep 1"))
+    assert (k.kind, k.app) == ("podcast", "Pocket Casts")
+    # YouTube on an iPad, which says "music": title and channel
+    k = detect(st(media_content_type="music", app_name="YouTube", media_artist="Garden Channel", media_title="How to grow carrots"))
+    assert (k.kind, k.title, k.artist) == ("youtube", "How to grow carrots", "Garden Channel")
+    assert detect(st(media_content_type="music", app_name="YouTube", media_title="YouTube")) is None
 
 
 def test_clean_podcast_name():
@@ -246,6 +278,27 @@ async def test_netflix_episode(hass: HomeAssistant, aioclient_mock: AiohttpClien
     assert t.attributes["description"] == "How to prune."
     # the card matches the sensor to the player by the player's own title
     assert hass.states.get(ids["artist"]).attributes["media_title"] == "Netflix - The Garden Show"
+
+
+async def test_show_in_artist_field(hass: HomeAssistant, aioclient_mock: AiohttpClientMocker):
+    """Episode as the title, show as the artist: the lookup works out which is the show."""
+    mock_media_apis(aioclient_mock)
+    entry = await _setup(hass, aioclient_mock)
+    ids = _ids(hass, entry)
+    await _play(hass, "The Garden Show", "Pruning", app_name="Apple TV", media_album_name="S2 E5")
+    assert hass.states.get(ids["artist"]).state == "The Garden Show"
+    assert hass.states.get(ids["track_info"]).attributes["description"] == "How to prune."
+    assert hass.states.get(ids["media_type"]).attributes["app"] == "Apple TV"
+
+    # No numbers at all: found by matching the episode name
+    await _play(hass, "The Garden Show", "Pruning", app_name="ABC iview")
+    t = hass.states.get(ids["track_info"])
+    assert (t.state, t.attributes["season"], t.attributes["episode"]) == ("Pruning", 2, 5)
+
+    # Guessed wrong (the artist isn't a show): falls back to treating it as a video
+    await _play(hass, "Nobody In Particular", "Seed Story", app_name="ABC iview")
+    assert hass.states.get(ids["media_type"]).state in ("video", "movie")
+    assert hass.states.get(ids["artist"]).state == "Seed Story"
 
 
 async def test_youtube_without_key(hass: HomeAssistant, aioclient_mock: AiohttpClientMocker):

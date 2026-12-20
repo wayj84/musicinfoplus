@@ -61,11 +61,17 @@ The same entities are used for everything, so one card works whatever is playing
 | Music video | – | Trailer (TMDB), or a trailer search | Trailer (TMDB), or a trailer search | The video itself |
 | Lyrics | – | – | – | – |
 
-How it tells them apart: the player's content type (`podcast`, `tvshow`, `episode`, `movie`, `video`), whether it reports a series name, and the app. Streaming apps (Netflix, Disney+, Prime Video, Stan, Binge, Apple TV, Max, Paramount+, ABC iview, SBS On Demand, 9Now, 7plus, 10 Play, Kayo, Plex, Infuse and others) are always treated as video, even when the player wrongly says `music`. A leading app name (`Netflix - Show`) is removed, and season and episode are read from text such as `S1:E1 “Name”`, `S02E05 - Name` or `Season 1, Episode 2: Name`. Without episode details it's looked up as a show first, then as a movie.
+How it tells them apart: the player's content type (`podcast`, `tvshow`, `episode`, `movie`, `video`), whether it reports a series name, and the app. Apps are recognised by their name or their Android package name (`com.netflix.ninja`, `au.com.stan.and` and so on), and the app decides even when the player reports the wrong content type, as iPhones and iPads often do:
+
+- **Video apps:** Netflix, Disney+, Prime Video, Stan, Binge, Kayo, Foxtel, Apple TV, Max, Paramount+, Hulu, Peacock, ABC iview, SBS On Demand, 9Now, 7plus, 10 Play, BritBox, Crunchyroll, Dropout, Stremio, Plex, Infuse, Jellyfin, Emby, Kodi, VLC, Tubi, MUBI, Shudder, Acorn TV, hayu, DocPlay, Kanopy, Beamafilm, Pluto TV, CuriosityStream, Nebula, BBC iPlayer, ITVX, Channel 4, NOW, SkyShowtime and Crave
+- **YouTube apps:** YouTube, SmartTube, TizenTube, NewPipe, Grayjay (YouTube Music counts as music)
+- **Podcast apps:** Apple Podcasts, Pocket Casts, Overcast, Castbox, Castro, Podbean, AntennaPod, Player FM, Podcast Addict
+
+For video apps, the app's name is removed from the title (`Netflix - Show`, `Show | Prime Video`), and the season and episode are read from the title, album or artist, written as `S1:E1 “Name”`, `S01E01 - Name`, `S1 E1`, `2x05` or `Season 1, Episode 2: Name`. Some apps put the episode name in the title and the show in the artist; MusicInfoPlus tries both ways round and keeps whichever matches a real show. Without any episode details it tries the show first, then a movie. The media type sensor's `app` attribute gives the app's proper name.
 
 A few things to know:
 
-- **It can only look up what the player reports.** Kodi, Plex, Jellyfin, Emby and the Apple TV integration usually report the show, season, episode or movie title. Many Chromecast and Google TV apps (YouTube and Netflix included) only report the app name, with no title, so there's nothing to look up.
+- **It can only look up what the player reports.** Kodi, Plex, Jellyfin, Emby and the Apple TV integration usually report the show, season, episode or movie title, and so do iPhones and iPads (through a Bluetooth now-playing bridge, for example). Google TV and Android TV devices, through the Android TV Remote or ADB integrations, only report which app is open, with no title, so there's nothing to look up.
 - **Private podcast feeds** (ad-free, bonus or subscriber feeds) often add text such as `(AD-FREE)` or `— Private to …` to the show name. This is removed before searching and never sent anywhere.
 - **Some players keep reporting `podcast`** after switching to music. If no podcast by that name exists, MusicInfoPlus looks it up as music instead.
 - **Movies need a TMDB key** for full details. Without one, a movie gets its Wikipedia summary and picture. TV works without any key (via TVmaze), but a TMDB key adds logos, backdrops, trailers and recommendations.

@@ -74,6 +74,7 @@ SENSORS: tuple[MusicInfoSensorDescription, ...] = (
         device_class=SensorDeviceClass.ENUM,
         options=KINDS,
         value_fn=lambda d: d.get("media_kind") or "music",
+        attrs_fn=lambda d: {"app": d.get("app") or None},
     ),
     MusicInfoSensorDescription(
         key="artist",

@@ -15,7 +15,7 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 import html
 import re
 from typing import Any
@@ -48,6 +48,8 @@ class MediaKey:
     episode: int | None = None
     content_id: str = ""
     raw_title: str = field(default="", compare=False)  # the title exactly as the player gave it
+    alt_series: str = field(default="", compare=False)  # another field that might be the show
+    guessed: bool = field(default=False, compare=False)  # TV is only a guess; fall back to video
     album: str = field(default="", compare=False)
     duration: float | None = field(default=None, compare=False)
     app: str = field(default="", compare=False)
@@ -60,73 +62,140 @@ def _int(v: Any) -> int | None:
         return None
 
 
-EPISODE_IN_TITLE = re.compile(
-    r"^(?P<series>.+?)[\s:–—-]+(?:S(?P<s>\d{1,2})\s*[:.]?\s*E(?P<e>\d{1,3})|Season\s+(?P<s2>\d+)\D+Episode\s+(?P<e2>\d+))"
-    r"(?:[\s:–—-]+(?P<title>.*))?$",
-    re.I,
-)
+# Apps, matched by their name or their Android package name. Order matters: music
+# apps whose names overlap with video ones (Plexamp, YouTube Music, Amazon Music) come first.
+APPS: list[tuple[re.Pattern[str], str, str]] = [
+    (re.compile(p, re.I), name, kind)
+    for p, name, kind in [
+        (r"plexamp", "Plexamp", "music"),
+        (r"youtube ?music|apps\.youtube\.music", "YouTube Music", "music"),
+        (r"amazon ?music|amazon\.mp3", "Amazon Music", "music"),
+        (r"spotify", "Spotify", "music"),
+        (r"apple ?music|^music$", "Apple Music", "music"),
+        (r"tidal|deezer|soundcloud|qobuz|pandora|bandcamp|audible", "", "music"),
+        (r"pocket ?casts|shiftyjelly", "Pocket Casts", "podcast"),
+        (r"overcast", "Overcast", "podcast"),
+        (r"castbox|castro|podbean|antennapod|player ?fm|podcast ?addict|podcast", "", "podcast"),
+        (r"youtube|tizentube|smarttube|liskovsoft|newpipe|invidious|grayjay", "YouTube", "youtube"),
+        (r"netflix", "Netflix", "video"),
+        (r"disney", "Disney+", "video"),
+        (r"prime ?video|amazon ?video|amazonvideo|aiv", "Prime Video", "video"),
+        (r"\bstan\b", "Stan", "video"),
+        (r"binge|streamotion\.ares", "Binge", "video"),
+        (r"kayo|streamotion\.kayo", "Kayo", "video"),
+        (r"foxtel", "Foxtel", "video"),
+        (r"apple ?tv|appletv|\batve\b|^tv$|com\.apple\.tv", "Apple TV", "video"),
+        (r"\bmax\b|\bhbo|com\.wbd", "Max", "video"),
+        (r"paramount|com\.cbs", "Paramount+", "video"),
+        (r"hulu", "Hulu", "video"),
+        (r"peacock", "Peacock", "video"),
+        (r"iview|net\.abc", "ABC iview", "video"),
+        (r"\bsbs\b", "SBS On Demand", "video"),
+        (r"9 ?now|ninenow", "9Now", "video"),
+        (r"7 ?plus|sevenplus|au\.com\.seven", "7plus", "video"),
+        (r"10 ?play|tenplay|network ?10", "10 Play", "video"),
+        (r"britbox", "BritBox", "video"),
+        (r"crunchyroll", "Crunchyroll", "video"),
+        (r"dropout", "Dropout", "video"),
+        (r"stremio", "Stremio", "video"),
+        (r"plex", "Plex", "video"),
+        (r"infuse|firecore", "Infuse", "video"),
+        (r"jellyfin", "Jellyfin", "video"),
+        (r"\bemby", "Emby", "video"),
+        (r"kodi|xbmc", "Kodi", "video"),
+        (r"\bvlc\b|videolan", "VLC", "video"),
+        (r"tubi", "Tubi", "video"),
+        (r"mubi", "MUBI", "video"),
+        (r"shudder", "Shudder", "video"),
+        (r"acorn", "Acorn TV", "video"),
+        (r"hayu", "hayu", "video"),
+        (r"docplay", "DocPlay", "video"),
+        (r"kanopy", "Kanopy", "video"),
+        (r"beamafilm", "Beamafilm", "video"),
+        (r"pluto", "Pluto TV", "video"),
+        (r"curiosity", "CuriosityStream", "video"),
+        (r"nebula", "Nebula", "video"),
+        (r"skyshowtime|now ?tv|itvx|bbc ?iplayer|channel ?4|crave|\bcbc\b", "", "video"),
+    ]
+]
 
 
-# Streaming video apps. Their players often report a wrong content type (even "music"),
-# so the app name decides.
-VIDEO_APPS = re.compile(
-    r"netflix|disney|prime video|amazon video|\bstan\b|binge|apple tv|^tv$|\bmax\b|hbo|paramount|hulu|"
-    r"peacock|plex|infuse|jellyfin|emby|kodi|iview|sbs|9now|7plus|10 ?play|foxtel|kayo|britbox|"
-    r"crunchyroll|tubi|mubi|shudder|acorn|vlc",
-    re.I,
-)
+def app_info(app: str) -> tuple[str, str]:
+    """(display name, 'music' | 'podcast' | 'youtube' | 'video' | '') for a player's app name."""
+    for pattern, name, kind in APPS:
+        if pattern.search(app or ""):
+            return name or app, kind
+    return app, ""
 
-# "S1:E1 “Name”", "S01E01 - Name", "Season 1, Episode 1: Name", "S1 E1 Name"
-EPISODE_INFO = re.compile(
-    r"^S(?:eason)?\s*(?P<s>\d{1,2})\s*[:,.]?\s*E(?:p(?:isode)?)?\.?\s*(?P<e>\d{1,3})"
-    r"\s*[:.\-–—]?\s*(?P<title>.*)$",
+
+# Season and episode, in the ways apps write them:
+# "S1:E1", "S01E01", "S1 E1", "S1 • E1", "1x01", "Season 1, Episode 1", "Season 1 Ep. 1"
+EPISODE = re.compile(
+    r"\b(?:S(?:eason)?\s*(?P<s>\d{1,2})\s*[:,.•·|/-]?\s*E(?:p(?:isode)?)?\.?\s*(?P<e>\d{1,3})"
+    r"|(?P<s3>\d{1,2})x(?P<e3>\d{2,3})"
+    r"|Season\s+(?P<s2>\d{1,2})\W{0,3}\s*Ep(?:isode)?\.?\s*(?P<e2>\d{1,3}))\b",
     re.I,
 )
+SEPARATORS = " \t-–—:|·•,"
 QUOTES = "\"'“”‘’«»"
 
 
-def _strip_app(text: str, app: str) -> str:
-    """'Netflix - Show' -> 'Show'."""
-    if app and text.lower().startswith(app.lower()):
-        rest = text[len(app):]
-        m = re.match(r"^\s*[-–—:|·•]\s*", rest)
-        if m:
-            return rest[m.end():].strip()
-    return text.strip()
+def _clean_part(text: str) -> str:
+    return text.strip(SEPARATORS).strip().strip(QUOTES).strip(SEPARATORS).strip()
 
 
-def _streaming(title: str, artist: str, album: str, app: str, common: dict[str, Any]) -> MediaKey | None:
-    """Work out a show or movie from what a streaming app reports."""
-    name = _strip_app(title, app)
-    extra = _strip_app(album, app)
-    if not name or name.lower() == app.lower():
+def _strip_app(text: str, *apps: str) -> str:
+    """'Netflix - Show', 'Show | Netflix' or 'Show (Netflix)' -> 'Show'."""
+    t = (text or "").strip()
+    for app in {a for a in apps if a}:
+        a = re.escape(app)
+        t = re.sub(rf"^{a}\s*[-–—:|·•]\s*", "", t, flags=re.I)
+        t = re.sub(rf"\s*(?:[-–—|·•]\s*{a}|\({a}\))$", "", t, flags=re.I)
+    return t.strip()
+
+
+def _episode(text: str) -> tuple[str, int, int, str] | None:
+    """(text before, season, episode, text after) if text has a season and episode in it."""
+    m = EPISODE.search(text or "")
+    if not m:
         return None
-    for text in (extra, artist):
-        m = EPISODE_INFO.match(text or "")
-        if m:
-            return MediaKey(
-                "tv",
-                m.group("title").strip().strip(QUOTES).strip(),
-                artist,
-                name,
-                _int(m.group("s")),
-                _int(m.group("e")),
-                raw_title=title,
-                **common,
-            )
-    m = EPISODE_IN_TITLE.match(name)
-    if m:
-        return MediaKey(
-            "tv",
-            (m.group("title") or "").strip().strip(QUOTES).strip(),
-            artist,
-            m.group("series").strip(),
-            _int(m.group("s") or m.group("s2")),
-            _int(m.group("e") or m.group("e2")),
-            raw_title=title,
-            **common,
-        )
-    return MediaKey("video", name, artist, raw_title=title, **common)
+    s = _int(m.group("s") or m.group("s2") or m.group("s3"))
+    e = _int(m.group("e") or m.group("e2") or m.group("e3"))
+    return _clean_part(text[: m.start()]), s, e, _clean_part(text[m.end():])
+
+
+def _streaming(
+    title: str, artist: str, album: str, raw_app: str, app: str, common: dict[str, Any]
+) -> MediaKey | None:
+    """Work out a show or movie from whatever a streaming app reports."""
+    t = _strip_app(title, raw_app, app)
+    ar = _strip_app(artist, raw_app, app)
+    al = _strip_app(album, raw_app, app)
+    if not t or t.lower() in (raw_app.lower(), app.lower()):
+        return None
+
+    # Season and episode in the title: "Show - S02E05 - Name"
+    ep = _episode(t)
+    if ep and ep[0]:
+        return MediaKey("tv", ep[3], artist, ep[0], ep[1], ep[2], raw_title=title, **common)
+
+    # ...or in the album or artist: Netflix puts "S1:E1 “Name”" in the album.
+    for field_text, other in ((al, ar), (ar, al)):
+        ep = _episode(field_text)
+        if not ep:
+            continue
+        before, season, number, after = ep
+        if before:  # "Show: S1:E1 Name"
+            series, name = before, after or (t if norm(t) != norm(before) else "")
+        else:  # the title is usually the show; if not, the other field may be
+            series, name = t, after
+        alt = other if other and norm(other) not in (norm(series), norm(name)) else ""
+        return MediaKey("tv", name, artist, series, season, number, raw_title=title, alt_series=alt, **common)
+
+    # No episode details. An artist that isn't the title is often the show.
+    if ar and norm(ar) != norm(t):
+        return MediaKey("tv", t, artist, ar, raw_title=title, guessed=True, **common)
+    return MediaKey("video", t, artist, raw_title=title, **common)
 
 
 def detect(state: State | None) -> MediaKey | None:
@@ -138,53 +207,43 @@ def detect(state: State | None) -> MediaKey | None:
     artist = str(a.get("media_artist") or a.get("media_album_artist") or "").strip()
     series = str(a.get("media_series_title") or "").strip()
     ctype = str(a.get("media_content_type") or "").lower()
-    app = str(a.get("app_name") or "").strip()
+    raw_app = str(a.get("app_name") or a.get("app_id") or "").strip()
+    app, app_kind = app_info(raw_app)
     cid = str(a.get("media_content_id") or "").strip()
     album = str(a.get("media_album_name") or "").strip()
     duration = a.get("media_duration") if isinstance(a.get("media_duration"), (int, float)) else None
     common = {"album": album, "duration": duration, "app": app}
-    low_app = app.lower()
+    proper_video = ctype in ("tvshow", "episode", "season", "movie")
 
-    if ctype == "podcast" or "podcast" in low_app:
-        if not title:
-            return None
-        return MediaKey("podcast", title, artist, **common)
+    # The player says it's a podcast, or it's a podcast app
+    if ctype == "podcast" or (app_kind == "podcast" and not proper_video):
+        return MediaKey("podcast", title, artist, **common) if title else None
 
-    if VIDEO_APPS.search(low_app) and not series and ctype not in ("tvshow", "episode", "season", "movie"):
-        return _streaming(title, artist, album, app, common)
-
+    # The player gives proper TV details (Kodi, Plex, Jellyfin, Apple TV...)
     if series or ctype in ("tvshow", "episode", "season"):
         if not (series or title):
             return None
         return MediaKey(
             "tv", title, artist, series or title, _int(a.get("media_season")), _int(a.get("media_episode")), **common
         )
-
     if ctype == "movie":
         return MediaKey("movie", title, artist, **common) if title else None
 
-    if "youtube" in low_app and "music" not in low_app and ctype != "music":
+    # YouTube apps (but not YouTube Music)
+    if app_kind == "youtube":
         vid = youtube_id(cid) or (cid if re.fullmatch(r"[A-Za-z0-9_-]{11}", cid) else "")
-        if not (title or vid):
+        t = _strip_app(title, raw_app, app)
+        if not (t or vid) or t.lower() == "youtube":
             return None
-        return MediaKey("youtube", title, artist, content_id=vid, **common)
+        return MediaKey("youtube", t, artist, content_id=vid, raw_title=title, **common)
 
-    if ctype in ("video", "url") or (ctype not in ("music", "track", "album", "playlist", "") and not artist):
-        if not title or ctype == "channel":
+    # Streaming video apps, whatever content type they claim (some say "music")
+    if app_kind == "video" or ctype in ("video", "url") or (
+        app_kind != "music" and ctype not in ("music", "track", "album", "playlist", "") and not artist
+    ):
+        if ctype == "channel":
             return None
-        m = EPISODE_IN_TITLE.match(title)
-        if m:  # "Show - S02E05 - Episode name"
-            return MediaKey(
-                "tv",
-                (m.group("title") or "").strip(),
-                artist,
-                m.group("series").strip(),
-                _int(m.group("s") or m.group("s2")),
-                _int(m.group("e") or m.group("e2")),
-                raw_title=title,
-                **common,
-            )
-        return MediaKey("video", title, artist, **common)
+        return _streaming(title, artist, album, raw_app, app, common)
 
     if artist and title:
         return MediaKey("music", title, artist, **common)
@@ -271,6 +330,7 @@ def blank(kind: str) -> dict[str, Any]:
         "apple_podcasts_url": "",
         "feed_url": "",
         "views": None,
+        "app": "",
     }
 
 
@@ -341,7 +401,14 @@ class MediaLookup:
                 return {**blank("music"), **music}
             return r or self._minimal(key)
         if key.kind == "tv":
-            return await self.tv(key) or self._minimal(key)
+            r = await self.tv(key)
+            if r is None and key.alt_series:
+                # The title wasn't the show; maybe the other field is, and the title is the episode.
+                r = await self.tv(replace(key, series=key.alt_series, title=key.title or key.series))
+            if r is None and key.guessed:
+                as_video = replace(key, kind="video", series="")
+                return await self.video(as_video) or self._minimal(as_video)
+            return r or self._minimal(key)
         if key.kind == "movie":
             return await self.movie(key) or self._minimal(key)
         if key.kind == "youtube":
@@ -354,7 +421,10 @@ class MediaLookup:
     def _minimal(key: MediaKey) -> dict[str, Any]:
         """What the player itself told us, when nothing more was found."""
         r = blank(key.kind)
-        r["artist"] = key.series or (clean_podcast_name(key.artist) if key.kind == "podcast" else key.artist) or key.title
+        if key.kind in ("movie", "video"):
+            r["artist"] = key.title
+        else:
+            r["artist"] = key.series or (clean_podcast_name(key.artist) if key.kind == "podcast" else key.artist) or key.title
         r["track"] = key.title
         r["season"], r["episode"] = key.season, key.episode
         if key.kind in ("tv", "movie", "video"):
@@ -646,7 +716,8 @@ class MediaLookup:
         if self._tmdb_key:
             async def fetch_show() -> dict | None:
                 hit = await self._tmdb_search("tv", series)
-                if not hit:
+                name = norm((hit or {}).get("name"))
+                if not hit or not (name == norm(series) or (len(name) > 3 and (name in norm(series) or norm(series) in name))):
                     return None
                 return await self._tmdb(
                     f"tv/{hit['id']}",
@@ -801,9 +872,7 @@ class MediaLookup:
         r = self._minimal(key)
         vid = key.content_id
         if not vid and key.title:
-            found = await self.music.youtube_video(key.artist, key.title) if key.artist else None
-            if not found:
-                found = await self._yt_search_any(key.title)
+            found = await self._yt_search_any(f"{key.title} {key.artist}".strip())
             vid = (found or {}).get("video_id", "")
         if not vid:
             return r
