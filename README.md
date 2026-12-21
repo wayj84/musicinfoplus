@@ -183,6 +183,7 @@ Copy `custom_components/musicinfoplus` into your `config/custom_components` fold
 | TheAudioDB API key | Leave as `123` for the free shared key, or use your own Patreon key for higher limits. |
 | TMDB API key | Optional. For movies and better TV info. See [Getting a TMDB key](#getting-a-tmdb-key-optional-free). |
 | YouTube API key | Optional. Finds the music video on YouTube when TheAudioDB doesn't have it. See [Music videos](#music-videos). |
+| Wait after a track change | How long to wait before looking up a new track (default 0.5 seconds), so skipping through a playlist doesn't look up every track. Raise it if a player sends the artist and title separately and you briefly see mismatched info. |
 | Look up lyrics | Adds the lyrics and lyrics line entities. Turn off if you don't want them. |
 | Clear info when nothing is playing | Empties the sensors when the player stops, instead of keeping the last artist. |
 
@@ -204,7 +205,7 @@ Change these later from the integration's **Configure** button.
 | [TVmaze](https://www.tvmaze.com/api) | No | TV shows, episodes, posters, backgrounds and cast |
 | [TMDB](https://www.themoviedb.org) | Optional, free | Movies; posters, backdrops, logos, trailers and recommendations for TV |
 
-MusicBrainz and Wikipedia are only asked when TheAudioDB and Last.fm leave gaps. Results are cached for 7 days and kept across restarts, so each artist is looked up about once a week no matter how many devices show it. Lookups wait 1 second after a track change, so skipping through a playlist doesn't use up the free limits.
+MusicBrainz and Wikipedia are only asked when TheAudioDB and Last.fm leave gaps. Results are cached for 7 days and kept across restarts, so each artist is looked up about once a week no matter how many devices show it. Lookups wait half a second after a track change (adjustable), so skipping through a playlist doesn't use up the free limits.
 
 The big attributes (full bio, lyrics, photo lists, similar artists) are left out of the recorder so your database doesn't grow.
 

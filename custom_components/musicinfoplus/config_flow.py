@@ -12,6 +12,9 @@ from homeassistant.core import callback
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.selector import (
     BooleanSelector,
+    NumberSelector,
+    NumberSelectorConfig,
+    NumberSelectorMode,
     EntitySelector,
     EntitySelectorConfig,
     TextSelector,
@@ -22,6 +25,8 @@ from .const import (
     CONF_CLEAR_WHEN_IDLE,
     CONF_LASTFM_KEY,
     CONF_LYRICS,
+    CONF_WAIT,
+    DEFAULT_WAIT,
     CONF_TMDB_KEY,
     CONF_YOUTUBE_KEY,
     CONF_MEDIA_PLAYER,
@@ -38,6 +43,9 @@ OPTIONS_SCHEMA = vol.Schema(
         vol.Optional(CONF_YOUTUBE_KEY, default=""): TextSelector(),
         vol.Optional(CONF_TMDB_KEY, default=""): TextSelector(),
         vol.Optional(CONF_LYRICS, default=True): BooleanSelector(),
+        vol.Optional(CONF_WAIT, default=DEFAULT_WAIT): NumberSelector(
+            NumberSelectorConfig(min=0, max=5, step=0.1, unit_of_measurement="s", mode=NumberSelectorMode.BOX)
+        ),
         vol.Optional(CONF_CLEAR_WHEN_IDLE, default=False): BooleanSelector(),
     }
 )
@@ -71,6 +79,7 @@ def _clean(options: dict[str, Any]) -> dict[str, Any]:
     out[CONF_TMDB_KEY] = (out.get(CONF_TMDB_KEY) or "").strip()
     out[CONF_AUDIODB_KEY] = (out.get(CONF_AUDIODB_KEY) or "").strip() or DEFAULT_AUDIODB_KEY
     out.pop("slideshow_interval", None)  # option removed in 1.2.0
+    out[CONF_WAIT] = float(out.get(CONF_WAIT, DEFAULT_WAIT))
     return out
 
 

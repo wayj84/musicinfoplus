@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 DOMAIN = "musicinfoplus"
-VERSION = "1.4.2"
+VERSION = "1.4.3"
 
 CONF_MEDIA_PLAYER = "media_player"
 CONF_LASTFM_KEY = "lastfm_api_key"
@@ -19,6 +19,8 @@ FRONTEND_URL = "/musicinfoplus/musicinfoplus.js"
 
 IDLE_STATES = {"off", "idle", "standby", "unavailable", "unknown"}
 
-# Wait this long after a track change before looking it up, so skipping
-# through a playlist doesn't fire a lookup for every track.
-DEBOUNCE_SECONDS = 1.5
+# Wait this long after a track change before looking it up, so skipping through a
+# playlist doesn't fire a lookup for every track, and players that send the artist and
+# title separately have settled. Adjustable in the options.
+CONF_WAIT = "wait_seconds"
+DEFAULT_WAIT = 0.5

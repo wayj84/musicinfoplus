@@ -11,7 +11,8 @@
           "clear_when_idle": "Clear info when nothing is playing",
           "lyrics": "Look up lyrics",
           "youtube_api_key": "YouTube API key (optional)",
-          "tmdb_api_key": "TMDB API key (optional)"
+          "tmdb_api_key": "TMDB API key (optional)",
+          "wait_seconds": "Wait after a track change"
         },
         "data_description": {
           "lastfm_api_key": "Adds similar artists, track tags and better coverage. Free from last.fm/api/account/create.",
@@ -19,7 +20,8 @@
           "clear_when_idle": "If off, the last artist's info stays until the next track plays.",
           "lyrics": "Adds a lyrics entity and a current-line entity that follows the song (from LRCLIB, free).",
           "youtube_api_key": "Finds the music video on YouTube when TheAudioDB doesn't have it. Free from Google Cloud Console (YouTube Data API v3).",
-          "tmdb_api_key": "For movies and better TV info: posters, backdrops, logos, cast and trailers. Free from themoviedb.org (API key or read access token)."
+          "tmdb_api_key": "For movies and better TV info: posters, backdrops, logos, cast and trailers. Free from themoviedb.org (API key or read access token).",
+          "wait_seconds": "How long to wait before looking up a new track. Raise it (to 1.5, say) if a player sends the artist and title separately and you see mismatched info."
         }
       }
     },
@@ -43,7 +45,8 @@
           "clear_when_idle": "Clear info when nothing is playing",
           "lyrics": "Look up lyrics",
           "youtube_api_key": "YouTube API key (optional)",
-          "tmdb_api_key": "TMDB API key (optional)"
+          "tmdb_api_key": "TMDB API key (optional)",
+          "wait_seconds": "Wait after a track change"
         },
         "data_description": {
           "lastfm_api_key": "Adds similar artists, track tags and better coverage. Free from last.fm/api/account/create.",
@@ -51,7 +54,8 @@
           "clear_when_idle": "If off, the last artist's info stays until the next track plays.",
           "lyrics": "Adds a lyrics entity and a current-line entity that follows the song (from LRCLIB, free).",
           "youtube_api_key": "Finds the music video on YouTube when TheAudioDB doesn't have it. Free from Google Cloud Console (YouTube Data API v3).",
-          "tmdb_api_key": "For movies and better TV info: posters, backdrops, logos, cast and trailers. Free from themoviedb.org (API key or read access token)."
+          "tmdb_api_key": "For movies and better TV info: posters, backdrops, logos, cast and trailers. Free from themoviedb.org (API key or read access token).",
+          "wait_seconds": "How long to wait before looking up a new track. Raise it (to 1.5, say) if a player sends the artist and title separately and you see mismatched info."
         }
       }
     },

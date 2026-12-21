@@ -22,7 +22,8 @@ from .const import (
     CONF_TMDB_KEY,
     CONF_YOUTUBE_KEY,
     CONF_MEDIA_PLAYER,
-    DEBOUNCE_SECONDS,
+    CONF_WAIT,
+    DEFAULT_WAIT,
     DOMAIN,
     IDLE_STATES,
     VERSION,
@@ -48,6 +49,7 @@ class MusicInfoCoordinator(DataUpdateCoordinator[dict[str, Any] | None]):
         self.player: str = entry.data[CONF_MEDIA_PLAYER]
         self.clear_when_idle: bool = entry.options.get(CONF_CLEAR_WHEN_IDLE, False)
         self.with_lyrics: bool = entry.options.get(CONF_LYRICS, True)
+        self.wait: float = float(entry.options.get(CONF_WAIT, DEFAULT_WAIT))
         self.lookup = MusicLookup(
             async_get_clientsession(hass),
             cache,
@@ -102,7 +104,7 @@ class MusicInfoCoordinator(DataUpdateCoordinator[dict[str, Any] | None]):
         _LOGGER.debug("%s: now playing %s", self.player, key)
         self._cancel()
         self._scheduled = key
-        self._cancel_timer = async_call_later(self.hass, DEBOUNCE_SECONDS, self._async_run)
+        self._cancel_timer = async_call_later(self.hass, self.wait, self._async_run)
 
     @callback
     def _cancel(self) -> None:

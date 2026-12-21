@@ -341,3 +341,45 @@ async def test_youtube_search(hass: HomeAssistant, aioclient_mock: AiohttpClient
     result = await hass.config_entries.options.async_init(entry.entry_id)
     result = await hass.config_entries.options.async_configure(result["flow_id"], {"youtube_api_key": "BADYT"})
     assert result["errors"] == {"youtube_api_key": "invalid_youtube_key"}
+
+
+async def test_fast_update_and_single_image_download(hass: HomeAssistant, aioclient_mock: AiohttpClientMocker, hass_client):
+    import asyncio
+
+    from .conftest import FETCHED
+
+    entry = await _setup(hass, aioclient_mock)
+    ids = {e.translation_key: e.entity_id for e in er.async_entries_for_config_entry(er.async_get(hass), entry.entry_id)}
+    hass.states.async_set(PLAYER, "playing", {"media_artist": "Coldplay", "media_title": "Yellow"})
+    await hass.async_block_till_done()
+    assert entry.runtime_data.wait == 0.5  # default wait after a track change
+
+    # Make the image download slow, and ask for the picture while it's still downloading
+    gate = asyncio.Event()
+
+    async def slow_fetch(self, url):
+        FETCHED.append(url)
+        await gate.wait()
+        return httpx.Response(200, content=b"\xff\xd8\xffSLOW", headers={"content-type": "image/jpeg"})
+
+    with patch("custom_components.musicinfoplus.image.MusicInfoImage._fetch_url", slow_fetch):
+        async_fire_time_changed(hass, dt_util.utcnow() + timedelta(seconds=0.6))
+        await hass.async_block_till_done()
+        assert hass.states.get(ids["artist"]).state == "Coldplay"
+        photo = hass.states.get(ids["artist_photo"])
+        client = await hass_client()
+        req = asyncio.ensure_future(client.get(photo.attributes["entity_picture"]))
+        await asyncio.sleep(0.05)
+        gate.set()
+        resp = await req
+        assert resp.status == 200 and await resp.read() == b"\xff\xd8\xffSLOW"
+    assert FETCHED.count("https://r2.theaudiodb.com/thumb.jpg") == 1  # downloaded once, not twice
+
+
+async def test_wait_option(hass: HomeAssistant, aioclient_mock: AiohttpClientMocker):
+    entry = await _setup(hass, aioclient_mock)
+    result = await hass.config_entries.options.async_init(entry.entry_id)
+    result = await hass.config_entries.options.async_configure(result["flow_id"], {"wait_seconds": 2})
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    await hass.async_block_till_done()
+    assert entry.runtime_data.wait == 2.0

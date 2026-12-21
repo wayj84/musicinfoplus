@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import asyncio
+
 from collections.abc import Callable
 from typing import Any
 
@@ -99,7 +101,10 @@ class MusicInfoImage(MusicInfoEntity, ImageEntity):
         self._last_updated = dt_util.utcnow() if url else None
         if url and self.hass is not None and self.entity_id:
             # Download it now, so it's ready the moment a card asks for it.
-            self.hass.async_create_background_task(self._async_prefetch(url), f"{self.entity_id} prefetch")
+            self._prefetch_url = url
+            self._prefetch = self.hass.async_create_background_task(
+                self._async_prefetch(url), f"{self.entity_id} prefetch"
+            )
         return True
 
     async def _async_prefetch(self, url: str) -> None:
@@ -109,6 +114,16 @@ class MusicInfoImage(MusicInfoEntity, ImageEntity):
         if image is not None and url == self._url:
             self._cached_image = image
             self._attr_content_type = image.content_type
+
+    async def async_image(self) -> bytes | None:
+        """Serve the picture, waiting for a download already under way instead of starting another."""
+        task = getattr(self, "_prefetch", None)
+        if task is not None and not task.done() and getattr(self, "_prefetch_url", None) == self._url:
+            try:
+                await asyncio.shield(task)
+            except Exception:  # noqa: BLE001 - fall back to a normal download below
+                pass
+        return await super().async_image()
 
     @callback
     def _handle_coordinator_update(self) -> None:
